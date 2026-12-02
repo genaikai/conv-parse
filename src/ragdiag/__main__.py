@@ -4,7 +4,7 @@
   python <저장소>/src/run.py --cases <케이스.jsonl> --output-dir outputs --dry-run
   python <저장소>/src/run.py --cases <케이스.jsonl> --output-dir outputs
 
-파일에 든 케이스를 전부 세 층으로 분류한다 (무엇을 볼지는 이식받는 쪽이 이미 골랐다):
+파일에 든 케이스를 전부 세 층으로 분류한다 (무엇을 볼지는 입력을 만드는 쪽이 이미 골랐다):
 
   묻는다    LLM 에는 좁은 관측만 (읽기 · Step 1 관측 · Step 2 충족도 · Step 3 근거 활용)
   되돌린다  코드가 원문과 대조해 받쳐 주지 않는 주장을 지운다 (인용 · 요구 · 검증기 10종)
@@ -325,7 +325,7 @@ def main(argv=None, backend=None) -> int:
 
     p.add_argument("--cases", metavar="FILE",
                    help="케이스 JSONL (docs/input_spec.md). 규정에서 어긋나면 줄 번호를 짚어 멈춘다. "
-                        "필터는 이식받는 쪽이 이미 걸었다 — 파일의 케이스 전부를 판정한다")
+                        "필터는 입력을 만드는 쪽이 이미 걸었다 — 파일의 케이스 전부를 판정한다")
     p.add_argument("--output-dir", dest="output_dir",
                    help="산출물을 넣을 디렉터리 (기본 output). 없으면 만든다. 파일명에 끝난 시각이 붙는다")
     p.add_argument("--out", help="결과 파일 경로를 직접 지정. --output-dir 와 시각 스탬프를 무시한다")
@@ -462,7 +462,7 @@ def main(argv=None, backend=None) -> int:
         (f"{len(changed)}개 값을 덮어씀" if changed else "덮어쓴 값 없음"))
     conditions.add("입력", str(cases_path) if cases_path else "(합성 데이터)",
                    origin(args.cases, "paths.cases", "--cases"),
-                   "필터는 이식받는 쪽 — 파일의 케이스 전부를 판정한다")
+                   "필터는 입력을 만드는 쪽 — 파일의 케이스 전부를 판정한다")
     conditions.add("출력", out_path,
                    origin(args.out or args.output_dir, "paths.output_dir", "--output-dir"))
     # 캐시·동시는 --dry-run 에서도 적용된다. 백엔드 뒤에 두면 그때 블록이 반쪽이 된다.

@@ -3,7 +3,7 @@
     케이스 JSONL → Case → 판정 → 출력 JSON
     └ cases.py ┘    └──── 코어 ────┘
 
-**경계는 Case 다.** 입력 규정(docs/input_spec.md)에 맞춘 파일을 만드는 것은 이식받는
+**경계는 Case 다.** 입력 규정(docs/input_spec.md)에 맞춘 파일을 만드는 것은 입력을 만드는
 시스템의 몫이고, 이 저장소는 그 파일을 검증해 Case 로 옮긴 뒤부터 맡는다. 판정 · 출력
 함수들은 입력 계층(cases)을 import 하지 않는다 — tests/test_boundary.py 가 실제 import 로
 확인한다.

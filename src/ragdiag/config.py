@@ -106,14 +106,14 @@ SPEC: dict[str, tuple[type | tuple, bool]] = {
 # 막으면 코드를 못 고치는 쪽에서 실행이 시작도 못 하므로 받아는 둔다. 대신 아무것도
 # 바꾸지 않는다고 화면과 RUN SUMMARY 에 남긴다 - 적어 둔 값이 조용히 무시되는 것도 결함이다.
 RETIRED = {
-    # 입력 규정(docs/input_spec.md) — 로그 해석 · 필터는 이식받는 쪽으로 넘어갔다.
+    # 입력 규정(docs/input_spec.md) — 로그 해석 · 필터는 입력을 만드는 쪽으로 넘어갔다.
     "paths.conv_data": "입력은 케이스 파일 하나다. paths.cases 나 --cases 로 준다",
-    "paths.filter_data": "필터는 이식받는 쪽이 건다. 케이스 파일의 케이스는 전부 판정한다",
+    "paths.filter_data": "필터는 입력을 만드는 쪽이 건다. 케이스 파일의 케이스는 전부 판정한다",
     "paths.turns": "판정할 턴은 케이스 파일에 이미 골라져 있다",
     "run.history_turns": "앞 턴을 추정하지 않는다. history 는 입력에 적힌 그대로다",
-    "labels.query": "라벨 표는 필터용이었다. 필터는 이식받는 쪽이 건다",
-    "labels.emotion": "라벨 표는 필터용이었다. 필터는 이식받는 쪽이 건다",
-    "filter.any_values": "필터는 이식받는 쪽이 건다",
+    "labels.query": "라벨 표는 필터용이었다. 필터는 입력을 만드는 쪽이 건다",
+    "labels.emotion": "라벨 표는 필터용이었다. 필터는 입력을 만드는 쪽이 건다",
+    "filter.any_values": "필터는 입력을 만드는 쪽이 건다",
     # v4 (docs/design/decision_tree_v4.md) — 등급 · 청크별 충족도 · 단계별 모델이 없어졌다.
     "thresholds.kev_lean": "등급 1 이 없어졌다. 확신은 kev_confident, 불만 판정의 기울기 통과는 kev_pass_through 다",
     "thresholds.chunk_evidence": "청크마다 묻던 충족도가 없어졌다. 근거 판정은 kev_confident 로 읽는다",

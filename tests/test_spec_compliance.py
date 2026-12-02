@@ -210,7 +210,7 @@ def test_input_violation_reports_types_not_values():
 def test_input_violation_is_transcribable():
     """`validation failed` 같은 메시지는 규격에서 결함이다.
 
-    무엇이 어떻게 어긋났는지가 나와야 이식받는 쪽이 변환 코드를 고친다.
+    무엇이 어떻게 어긋났는지가 나와야 입력을 만드는 쪽이 변환 코드를 고친다.
     """
     from ragdiag.cases import validate
     from ragdiag.fixtures.synth import generate
