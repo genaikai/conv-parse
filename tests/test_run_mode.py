@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from ragdiag import features, settings
+from ragdiag.cases import LABEL_KEYS
 from ragdiag.output import build_turn
 from ragdiag.pipeline import judge_cases
 from ragdiag.results import TurnResult
@@ -124,22 +125,23 @@ class _AnyJudge(ScriptedJudge):
         Judge.__init__(self, backend=None, cache_dir=None, decision=ScriptedBackend(script))
 
 
-def _four_turn_log() -> dict:
-    """한 사용자 · 대화 둘 · 한 대화에 턴 넷. 후속 턴 셋(2·3·4)이 전부 판정 대상이다."""
-    def turn(no):
-        return {"turn": no, "timestamp": f"2026-04-01 10:0{no}:00.000",
-                "user_question": f"질문 {no}", "llm_response": f"답변 {no} 입니다.",
-                "retrieved_data": json.dumps(["국내 출장 식비는 1일 3만원을 상한으로 한다."]),
-                "trace_matched": True, "llm_eval_result": None if no == 1 else "명확화 요구",
-                "llm_eval_score": None if no == 1 else 25, "llm_eval_score_top1": None if no == 1 else 25,
-                "llm_eval_alternatives": [], "llm_emotion_result": None if no == 1 else "부정",
-                "llm_emotion_score": None if no == 1 else 12.5, "llm_emotion_score_top1": None,
-                "llm_emotion_alternatives": []}
-    user = {"user_id": "E1", "db_login_id": "e1", "db_dept_name": "인사팀", "db_job_name": "-",
-            "job_grade": "대리", "db_position_name": "-",
-            "conversations": [{"chat_id": "E1_conv_1", "turns": [turn(n) for n in range(1, 5)]},
-                              {"chat_id": "E1_conv_2", "turns": [turn(1), turn(2)]}]}
-    return {"users": [user]}
+def _four_cases() -> list[dict]:
+    """대화 둘 · 케이스 넷 — conv_1 의 턴 2·3·4 와 conv_2 의 턴 2 (docs/input_spec.md)."""
+    def case(chat, no):
+        prior = [m for k in range(1, no - 1)
+                 for m in ({"role": "user", "content": f"질문 {k}"},
+                           {"role": "assistant", "content": f"답변 {k} 입니다."})]
+        return {"format_version": 1, "chat_id": chat,
+                "user": {"dept": "인사팀", "job_grade": "대리", "job_name": "-"},
+                "answer_turn": {"turn": no - 1, "event_time": f"2026-04-01 10:0{no - 1}:00.000",
+                                "question": f"질문 {no - 1}", "answer": f"답변 {no - 1} 입니다.",
+                                "answer_model": "", "answered_by": "", "ask_on": "", "fallback": "",
+                                "retrieved": ["국내 출장 식비는 1일 3만원을 상한으로 한다."], "tools": [],
+                                "memory": "", "labels": dict.fromkeys(LABEL_KEYS)},
+                "history": {"messages": prior, "retrieved": [], "tools": [], "memory": ""},
+                "prior_turn_count": no - 2,
+                "followup": {"turn": no, "event_time": f"2026-04-01 10:0{no}:00.000", "question": f"질문 {no}"}}
+    return [case("E1_conv_1", 2), case("E1_conv_1", 3), case("E1_conv_1", 4), case("E1_conv_2", 2)]
 
 
 def test_turn_mode_writes_the_same_turn_list(tmp_path, monkeypatch):
@@ -147,11 +149,12 @@ def test_turn_mode_writes_the_same_turn_list(tmp_path, monkeypatch):
 
     build_output 이 zip(owners, results) 의 원래 순서로 쓰므로 실행 순서와 무관하다.
     """
-    from ragdiag.pipeline import build_outcome, load_and_select
+    from ragdiag.cases import load_cases
+    from ragdiag.pipeline import build_outcome
 
-    log = tmp_path / "conv_eval.json"
-    log.write_text(json.dumps(_four_turn_log(), ensure_ascii=False), encoding="utf-8")
-    selection = load_and_select(log)
+    log = tmp_path / "cases.jsonl"
+    log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in _four_cases()), encoding="utf-8")
+    selection = load_cases(log)
     assert len(selection) == 4, "conv_1 의 턴 2·3·4 와 conv_2 의 턴 2"
 
     def payload(mode):

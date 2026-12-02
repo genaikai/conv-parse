@@ -23,10 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def turn(bucket, *, stopped_at="근거 판정", because="근거 어디에도 질문의 답이 없었다", where=(),
-         sure=True, flags=None, text=True, steps=None, chat="C-1", no=3):
+         kev_sure=True, flags=None, text=True, steps=None, chat="C-1", no=3):
     t = {
         "chat_id": chat, "turn": no, "event_time": f"t{no}", "target_turn": no - 1, "target_event_time": f"t{no - 1}",
-        "verdict": {"bucket": bucket, "sure": sure, "stopped_at": stopped_at, "because": because,
+        "verdict": {"bucket": bucket, "kev_sure": kev_sure, "stopped_at": stopped_at, "because": because,
                     "where": list(where)},
         "steps": steps if steps is not None else [
             {"step": "코드 확정", "rules": {"자원 부족 문구": "아니오", "빈 답변": "아니오", "붕괴": "아니오"}},
@@ -78,7 +78,7 @@ def test_also_is_counted_beside_the_bucket_not_in_it():
 def test_normal_is_left_out_but_counted_and_review_goes_last():
     out = handover.build(result(
         turn("정상", stopped_at="불만 판정", because="후속 발화가 앞 답변을 문제 삼지 않는다 — 필터가 넓게 잡은 턴"),
-        turn("검토", sure=False, stopped_at="불만 판정 · 정책·권한 거절이고 그걸 불평한다",
+        turn("검토", kev_sure=False, stopped_at="불만 판정 · 정책·권한 거절이고 그걸 불평한다",
              because="정책·권한 거절이고 그걸 불평한다 — 확신이 없다 (p 0.55)"),
         turn("근거")))
     assert out["대상"] == {"로그": "", "분석한 턴": 3, "실패로 판정": 1, "정상으로 판정": 1, "검토": 1,
@@ -99,7 +99,29 @@ def test_an_example_says_why_and_which_way_it_came():
         "불만 판정: 후속 발화가 답변을 문제 삼는다 예 · 정책·권한 거절이고 그걸 불평한다 아니오",
         "근거 판정: 이번 턴 검색 청크에 답이 있다 아니오 · 이번 턴 도구 결과에 답이 있다 비어 있어 묻지 않음 · 근거 전체에 답이 있다 없음",
     ]
-    assert ex["분석"]["meta_data"] == {"대화": "C-1", "턴": 3, "부서": "해외영업팀", "직급": "책임", "직무": "영업"}
+    assert ex["분석"]["meta_data"] == {"대화": "C-1", "턴": 3, "부서": "해외영업팀", "직급": "책임", "직무": "영업",
+                                      "답변_모델": None, "실패_키워드": None, "질문_도메인": None,
+                                      "요청_유형": None, "맥락_분류": None, "감정": None}
+
+
+def test_meta_data_carries_answer_model_and_label_results_only():
+    t = turn("근거")
+    t["axes"]["answer_model"] = "gpt-x"
+    t["labels"] = {
+        "failure_answer_keywords": ["확인해 보시기 바랍니다"],
+        "query_category_domain": {"result": "인사/제도",
+                                  "alternatives": [{"label": "B", "name": "인사/제도", "probability": 0.94}]},
+        "query_category_request": None,
+        "context_category": "새 주제",
+        "emotion": {"result": "부정", "score": 16.0,
+                    "alternatives": [{"label": "H", "name": "부정", "probability": 0.54}]},
+    }
+    meta = handover.build(result(t))["분류"][0]["사례"][0]["분석"]["meta_data"]
+    assert {k: meta[k] for k in ("답변_모델", "실패_키워드", "질문_도메인", "요청_유형", "맥락_분류", "감정")} == {
+        "답변_모델": "gpt-x", "실패_키워드": ["확인해 보시기 바랍니다"], "질문_도메인": "인사/제도",
+        "요청_유형": None, "맥락_분류": "새 주제", "감정": "부정"}
+    # 확률 · 후보 분포는 결과 파일에만 — 전달본은 확률을 싣지 않는다.
+    assert "0.94" not in str(meta) and "0.54" not in str(meta) and "16.0" not in str(meta)
 
 
 def test_where_is_said_when_the_verdict_has_one():
@@ -110,7 +132,7 @@ def test_where_is_said_when_the_verdict_has_one():
 
 
 def test_confidence_never_travels():
-    out = handover.build(result(turn("근거"), turn("검토", sure=False, because="x — 확신이 없다 (p 0.55)")))
+    out = handover.build(result(turn("근거"), turn("검토", kev_sure=False, because="x — 확신이 없다 (p 0.55)")))
     flat = str(out)
     assert "0.97" not in flat and "0.92" not in flat and "'p'" not in flat
     assert "확신이 없다" in str(out["검토"])            # 문장은 남고 숫자는 사유에서 지운다
@@ -138,9 +160,9 @@ def test_lean_passes_are_counted_and_named_beside_the_bucket():
 
 
 def test_second_pass_turns_are_counted_and_marked_for_checking():
-    """LLM 이 정한 턴은 묶음에 들어가되 sure=False 라 검수 대상이다 — 머리 · 묶음 · 사례에 보인다."""
+    """LLM 이 정한 턴은 묶음에 들어가되 kev_sure=False 라 검수 대상이다 — 머리 · 묶음 · 사례에 보인다."""
     sp = "불만 판정 · 정책·권한 거절이고 그걸 불평한다 — kev p 0.70, LLM 아니오"
-    t = turn("근거", sure=False)
+    t = turn("근거", kev_sure=False)
     t["verdict"]["second_pass"] = sp
     t["steps"].insert(2, {"step": "2차 판정 (LLM)", "answers": {
         "정책·권한 거절이고 그걸 불평한다": {"kev_p": 0.7, "answer": "아니오", "이유": "못 찾았다는 안내다"}}})
@@ -174,9 +196,9 @@ def test_entry_point_refuses_a_file_without_turns(tmp_path):
     assert proc.returncode == 2 and "turns" in proc.stderr
 
 
-def test_entry_points_are_exactly_the_four_scripts():
+def test_entry_points_are_exactly_the_three_scripts():
     scripts = sorted(p.name for p in (ROOT / "src").glob("*.py"))
-    assert scripts == ["assemble.py", "dashboard.py", "handover.py", "run.py"]
+    assert scripts == ["dashboard.py", "handover.py", "run.py"]
 
 
 def test_missing_prior_turns_put_a_caution_in_the_head():

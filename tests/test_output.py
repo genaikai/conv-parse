@@ -11,7 +11,7 @@ from ragdiag.pipeline import judge_cases
 from stub_judge import ScriptedJudge, make_case, scenarios
 
 CONV = SimpleNamespace(chat_id="chat", user=SimpleNamespace(dept="부서", job_grade="직급", job_name="직무"))
-RUN = {"started": "2026-10-29T10:00:00", "conv_data": "x.json", "kev": "scripted", "threshold": 0.9}
+RUN = {"started": "2026-10-29T10:00:00", "cases": "x.jsonl", "kev": "scripted", "threshold": 0.9}
 
 
 @pytest.fixture(scope="module")
@@ -24,10 +24,10 @@ def results():
 def test_turn_keys_are_in_reading_order(results):
     turn = build_turn(results["generation-all"], CONV)
     assert list(turn) == ["chat_id", "turn", "event_time", "target_turn", "target_event_time",
-                          "verdict", "steps", "flags", "axes", "text"]
-    assert list(turn["verdict"]) == ["bucket", "sure", "stopped_at", "because", "where", "second_pass", "also"]
+                          "verdict", "steps", "flags", "axes", "labels", "text"]
+    assert list(turn["verdict"]) == ["bucket", "kev_sure", "stopped_at", "because", "where", "second_pass", "also"]
     assert turn["verdict"]["second_pass"] == ""
-    assert turn["verdict"]["bucket"] == "생성" and turn["verdict"]["sure"] is True
+    assert turn["verdict"]["bucket"] == "생성" and turn["verdict"]["kev_sure"] is True
     assert turn["verdict"]["where"] == ["이번 턴 검색 청크"]
     assert (turn["turn"], turn["target_turn"]) == (2, 1)
     assert turn["event_time"] == "2026-10-21 09:02:00" and turn["target_event_time"] == "2026-10-21 09:01:00"
@@ -50,7 +50,7 @@ def test_only_the_steps_that_ran_are_written(results):
 
 def test_review_turn_names_the_question_it_stopped_at(results):
     v = build_turn(results["review-complaint"], CONV)["verdict"]
-    assert v["bucket"] == "검토" and v["sure"] is False
+    assert v["bucket"] == "검토" and v["kev_sure"] is False
     assert v["stopped_at"] == "불만 판정 · 정책·권한 거절이고 그걸 불평한다"
     assert "0.55" in v["because"]
 
@@ -59,10 +59,23 @@ def test_flags_axes_and_text_blocks(results):
     turn = build_turn(results["normal"], CONV)
     assert turn["flags"] == {"앞 턴 누락": False, "history 재구성 턴 수": 0, "질문에 개인정보": False,
                              "불만 판정 기울기 통과": 0, "입력 축약": []}
-    assert turn["axes"] == {"부서": "부서", "직급": "직급", "직무": "직무",
+    assert turn["axes"] == {"부서": "부서", "직급": "직급", "직무": "직무", "answer_model": "",
                             "answered_by": "rag", "ask_on": "web", "fallback": ""}
+    assert turn["labels"] is None
     assert set(turn["text"]) == {"question", "answer", "followup", "history",
                                  "이번 턴 검색 청크", "이번 턴 도구 결과", "앞 턴 근거", "메모리"}
+
+
+def test_answer_model_and_labels_are_carried_as_given(results):
+    import dataclasses
+    labels = {"failure_answer_keywords": ["시간당"], "query_category_domain": None,
+              "query_category_request": {"result": "수치 확인", "alternatives": []},
+              "context_category": "심화 확장", "emotion": None}
+    r = dataclasses.replace(results["normal"])
+    r.case = dataclasses.replace(r.case, answer_model="gpt-x", labels=labels)
+    turn = build_turn(r, CONV)
+    assert turn["axes"]["answer_model"] == "gpt-x"
+    assert turn["labels"] == labels
 
 
 def test_no_text_drops_the_block(results):
@@ -100,7 +113,7 @@ def test_second_pass_turn_is_written_with_its_record():
                                  answers={"refusal": {"kev_p": 0.7, "answer": "아니오", "이유": "안내다"}}))
     r.close(r.verdict.bucket, r.verdict.stopped_at, r.verdict.because, r.verdict.where)
     turn = build_turn(r, CONV)
-    assert turn["verdict"]["sure"] is False and turn["verdict"]["bucket"] == "생성"
+    assert turn["verdict"]["kev_sure"] is False and turn["verdict"]["bucket"] == "생성"
     assert turn["verdict"]["second_pass"] == "불만 판정 · 정책·권한 거절이고 그걸 불평한다 — kev p 0.70, LLM 아니오"
     assert turn["steps"][2] == {"step": "2차 판정 (LLM)", "answers": {
         questions.TEXT["refusal"]: {"kev_p": 0.7, "answer": "아니오", "이유": "안내다"}}}

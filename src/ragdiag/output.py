@@ -17,7 +17,7 @@ from ragdiag import questions, taxonomy
 from ragdiag.results import TurnResult
 
 if TYPE_CHECKING:                      # 런타임 의존을 만들지 않는다.
-    from ragdiag.conv import Conversation   # 쓰는 것은 .user 와 .chat_id 두 개뿐이다.
+    from ragdiag.cases import Owner   # 쓰는 것은 .user 와 .chat_id 두 개뿐이다.
 
 RULE_TEXT = {"service_error": "자원 부족 문구", "empty_answer": "빈 답변", "degenerate": "붕괴"}
 
@@ -63,14 +63,17 @@ def build_turn(result: TurnResult, conv, with_text: bool = True) -> dict:
         return turn
     v = result.verdict
     case = result.case
-    turn["verdict"] = {"bucket": taxonomy.name(v.bucket), "sure": v.sure, "stopped_at": v.stopped_at,
+    turn["verdict"] = {"bucket": taxonomy.name(v.bucket), "kev_sure": v.kev_sure, "stopped_at": v.stopped_at,
                        "because": v.because, "where": list(v.where), "second_pass": v.second_pass,
                        "also": list(result.also)}
     turn["steps"] = [_step_payload(s) for s in result.steps]
     turn["flags"] = dict(result.flags)
     meta = conv.user
     turn["axes"] = {"부서": meta.dept, "직급": meta.job_grade, "직무": meta.job_name,
+                    "answer_model": case.answer_model,
                     "answered_by": case.answered_by, "ask_on": case.ask_on, "fallback": case.fallback}
+    # 다섯 축 — 입력 블록 그대로 (docs/input_spec.md). 없으면 null.
+    turn["labels"] = case.labels
     if with_text:
         turn["text"] = _text_payload(case)
     return turn
@@ -81,7 +84,7 @@ def summary_of(results: list[TurnResult]) -> dict:
     buckets = Counter(r.verdict.bucket for r in done)
     stopped = Counter(r.verdict.stopped_at.split(" · ")[0] for r in done)
     review = Counter(r.verdict.stopped_at for r in done if r.verdict.bucket == taxonomy.REVIEW)
-    # 2차 판정 — LLM 이 답해 묶음을 받은 턴(sure=False)과 LLM 도 모름이라 검토로 남은 턴.
+    # 2차 판정 — LLM 이 답해 묶음을 받은 턴(kev_sure=False)과 LLM 도 모름이라 검토로 남은 턴.
     decided = sum(1 for r in done if r.second and r.verdict.bucket != taxonomy.REVIEW)
     still = sum(1 for r in done if r.second and r.verdict.bucket == taxonomy.REVIEW)
     return {
@@ -96,7 +99,7 @@ def summary_of(results: list[TurnResult]) -> dict:
     }
 
 
-def build_output(pairs: list[tuple["Conversation", TurnResult]], run_info: dict,
+def build_output(pairs: list[tuple["Owner", TurnResult]], run_info: dict,
                  with_text: bool = True) -> dict:
     """(대화, 결과) 쌍들 → {run, summary, turns}. turns 는 입력 순서다."""
     results = [r for _, r in pairs]
@@ -107,7 +110,7 @@ def build_output(pairs: list[tuple["Conversation", TurnResult]], run_info: dict,
     }
 
 
-def summarize(pairs: list[tuple["Conversation", TurnResult]]) -> str:
+def summarize(pairs: list[tuple["Owner", TurnResult]]) -> str:
     """터미널 요약. 어디를 고쳐야 하는지 보이게 하는 게 목적이다. 80칸."""
     from ragdiag.textfmt import pad
 

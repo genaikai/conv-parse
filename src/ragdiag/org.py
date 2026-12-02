@@ -25,14 +25,24 @@ db_job_name(직무)과 job_grade(직급)가 둘 다 있다. detect_field() 가 �
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 from ragdiag import settings
-from ragdiag.labels import normalize_name
 
 UNMAPPED = "(미분류)"
+
+
+def normalize_name(name: str) -> str:
+    """이름 대조용 정규화 — 공백을 지우고 NFKC · 소문자로 맞춘다.
+
+    분류 JSON 의 items 와 로그 값이 띄어쓰기 · 전각 문자만 달라도 매칭이 0 이 된다.
+    에러 없이 "(미분류)" 로 뭉치는 것이 가장 찾기 어려운 실패다.
+    """
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", name)).lower()
 
 
 @dataclass(frozen=True)

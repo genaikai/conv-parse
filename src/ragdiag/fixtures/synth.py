@@ -25,12 +25,10 @@
 유지되므로, 늘려도 부서별 신호는 그대로 남는다.
 """
 
-import json
 import math
 import random
 from typing import Optional
 
-from ragdiag.labels import EMOTION_LABELS, QUERY_LABELS
 
 # ---------------------------------------------------------------------------
 # 문서 조각
@@ -670,55 +668,32 @@ JOBS = {
     "법무팀": "법무", "생산기술팀": "공정기술", "공정품질팀": "품질보증",
 }
 
-# 사용자 하나가 들고 갈 대화 수의 상한. 규모를 키울 때 이걸 두지 않으면
-# 사람 수는 그대로인데 한 사람이 대화 수십 개를 하는 로그가 나온다.
-MAX_CONVERSATIONS_PER_USER = 5
-
 # 대화 앞에 붙일 잡담 턴 수. 대화 길이를 다양하게 만든다.
 LEAD_CHOICES = (0, 0, 1, 2)
 
-# 대화 하나가 만드는 **판정 대상 턴** 수. 마지막 턴에만 라벨이 붙으므로 하나다.
-# 잡담 턴은 대화 길이와 앞 질문 이력을 다양하게 만들 뿐 판정 대상이 아니다.
-SELECTED_PER_CONV = 1
-
-# 후속 질문의 성격 라벨. 불만이므로 낮은 점수대에 몰린다.
-# 이름·점수는 적지 않고 현재 테이블에서 글자로 끌어온다 - 표를 갈아끼우면
-# 합성 데이터의 이름도 따라 바뀐다.
-def _pick(letters, table):
-    return [(x, table[x].name, table[x].score) for x in letters if x in table]
-
-
-FOLLOWUP_LETTERS = ("K", "L", "F", "C", "Q", "H")
-EMOTION_LETTERS = ("I", "H", "G")
+# 다섯 축(docs/input_spec.md "labels") 의 합성 값. 판정은 읽지 않고 결과에 실려 나가기만 한다.
+EMOTIONS = (("I", "매우 부정", 0.0), ("H", "부정", 12.5), ("G", "약간 부정", 25.0))
+CONTEXTS = ("명시적 부정 피드백", "명확화 요구", "조건 변경", "형식 변경")
 
 
 def generate(n: Optional[int] = None, seed: int = 0,
-             cases: Optional[int] = None) -> dict:
-    """계약(contracts.py)이 기술한 모양의 가짜 로그를 런타임에 만든다.
+             cases: Optional[int] = None) -> list[dict]:
+    """입력 규정(docs/input_spec.md)의 케이스 레코드를 런타임에 만든다. 대화 하나에 케이스 하나.
 
     **파일로 두지 않는 이유**: 가짜 데이터가 파일로 있으면 사본을 통해 실행 환경
     저장소로 흘러간다. .gitignore 는 `git add -f` 한 번에 뚫리지만 **없는 파일은
     올라갈 수 없다.**
 
-    같은 seed 는 같은 데이터를 만든다. n 은 사용자 수 상한이다 (None 이면 전부).
+    같은 seed 는 같은 데이터를 만든다. n 은 케이스 수 상한이다 (None 이면 전부).
+    cases 는 케이스 수의 목표치다. 부서별 비율은 규모와 무관하게 유지된다. 기본값(None)은
+    한 바퀴만 돌아 작다 — `--dry-run` 스모크가 이걸 쓴다.
 
-    cases 는 **판정 대상 턴 수**의 목표치다 - 대시보드에 뜰 행 수와 같다. 대화 수가
-    아니라 이쪽을 받는 이유는, 화면을 보려는 사람이 세는 단위가 행이기 때문이다
-    (대화 하나에서 턴이 1~3개 걸린다. SELECTED_PER_CONV 참고).
-
-    부서별 비율은 규모와 무관하게 유지된다. 기본값(None)은 한 바퀴만 돌아 작다 -
-    `--dry-run` 스모크가 이걸 쓰기 때문에 기본을 키우면 실행 환경의 첫 점검이
-    수백 번의 LLM 호출로 바뀐다.
-
-    이 데이터가 보증하는 것은 "코드가 끝까지 돈다"까지다. 실제 분포에서의 판정
-    품질, 실규모에서의 시간·메모리, 계약이 실데이터를 맞게 기술하는지는
-    **실행 환경에서만 알 수 있다.**
+    이 데이터가 보증하는 것은 "코드가 끝까지 돈다"까지다.
     """
     rng = random.Random(seed)
     per_round = sum(sum(profile.values()) for profile in DEPT_PROFILE.values())
-    want = per_round if not cases else max(1, round(cases / SELECTED_PER_CONV))
-    scale = want / per_round
-    users, conv_no = [], 0
+    scale = (cases or per_round) / per_round
+    records, conv_no = [], 0
 
     for dept, profile in DEPT_PROFILE.items():
         base = [kind for kind, count in profile.items() for _ in range(count)]
@@ -727,120 +702,60 @@ def generate(n: Optional[int] = None, seed: int = 0,
         plan = base * math.ceil(scale)
         rng.shuffle(plan)
         plan = plan[:max(1, round(len(base) * scale))]
-        # 부서당 3~4명에게 나눠 담되, 한 사람이 들고 갈 대화 수는 묶어 둔다.
-        per_user = min(MAX_CONVERSATIONS_PER_USER,
-                       max(1, len(plan) // rng.randint(3, 4)))
-        chunks_of_plan = [plan[i:i + per_user] for i in range(0, len(plan), per_user)]
+        grades = [rng.choice(JOB_GRADES) for _ in range(rng.randint(3, 4))]
+        for kind in plan:
+            conv_no += 1
+            question, docs, answer, complaint = rng.choice(TEMPLATES[kind])
+            # 앞에 잡담 턴을 한둘 붙여 history 길이를 다양하게 만든다.
+            lead = rng.choice(LEAD_CHOICES)
+            records.append(_record(conv_no, dept, rng.choice(grades), lead,
+                                   question, docs, answer, complaint, rng))
 
-        for index, kinds in enumerate(chunks_of_plan):
-            conversations = []
-            for kind in kinds:
-                conv_no += 1
-                question, docs, answer, complaint = rng.choice(TEMPLATES[kind])
-                # 앞에 잡담 턴을 한둘 붙여 대화 길이를 다양하게 만든다
-                lead = rng.choice(LEAD_CHOICES)
-                turns, turn_no = [], 0
-                # 잡담 턴과 질문 턴에는 라벨을 붙이지 않는다. 붙이면 필터가
-                # 그것까지 골라서 **판정 대상 답변이 "네, 말씀해 주세요."** 가
-                # 되고, 그런 턴은 전부 case0 으로 떨어진다. 실제로 500건을
-                # 만들었더니 39%가 그 모양이었다 - 오탐이 아니라 생성기 결함이다.
-                # 필터 오탐은 normal 템플릿이 만든다: 앞 답변이 멀쩡하고 후속도
-                # 불만이 아닌데 라벨만 불만으로 붙은 턴. 그게 실제로 일어나는 일이다.
-                for i in range(lead):
-                    turn_no += 1
-                    turns.append(_turn(
-                        turn_no, f"{dept} 관련해서 문의드릴 게 있습니다.",
-                        "네, 말씀해 주세요.", [], rng, followup=False))
-                turn_no += 1
-                turns.append(_turn(turn_no, question, answer, docs, rng,
-                                   followup=False))
-                turn_no += 1
-                turns.append(_turn(turn_no, complaint, "(아직 답변 없음)", [], rng,
-                                   followup=True))
-                conversations.append(
-                    {"chat_id": f"C-{conv_no:04d}", "turns": turns})
-
-            # 사용자 식별자가 로그에 없다 (2026-10). 남은 것은 조직 속성뿐이다.
-            users.append({
-                "job_grade": rng.choice(JOB_GRADES),
-                "db_dept_name": dept,
-                "db_job_name": JOBS[dept],
-                "conversations": conversations,
-            })
-
-    if n is not None:
-        users = users[:n]
-    total = sum(len(c["turns"]) for u in users for c in u["conversations"])
-    return {"metadata": {"generated_at": "2026-08-28T09:00:00",
-                         "total_users": len(users), "total_turns": total},
-            "users": users}
+    return records if n is None else records[:n]
 
 
-# 옛 이름. 지금은 generate() 를 쓴다.
-def build(seed: int = 20260828) -> dict:
-    return generate(seed=seed)
-
-
-def _turn(no, question, answer, docs, rng, followup):
-    """followup=True 면 불만 라벨을 붙인다. 라벨이 붙은 턴만 필터에 걸린다."""
-    if not followup:
-        label = emotion = None
-    else:
-        label = rng.choice(_pick(FOLLOWUP_LETTERS, QUERY_LABELS))
-        emotion = rng.choice(_pick(EMOTION_LETTERS, EMOTION_LABELS))
-
+def _record(conv_no, dept, grade, lead, question, docs, answer, complaint, rng) -> dict:
+    no = lead + 1                       # 판정 대상 답변 턴
     day = rng.randint(1, 28)
-    # 서비스가 이 턴에 끌고 들어간 앞 턴들. 자기 턴은 없다. 직전 둘로 두어
-    # 우리 기본 추정(최근 3턴)과 **일부러 어긋나게** 한다 - 둘이 늘 같으면
-    # carried 경로를 타는지 아닌지가 합성 데이터에서 드러나지 않는다.
-    carried = [n for n in range(max(1, no - 2), no)]
+    emotion = rng.choice(EMOTIONS)
+    messages = [m for _ in range(lead)
+                for m in ({"role": "user", "content": f"{dept} 관련해서 문의드릴 게 있습니다."},
+                          {"role": "assistant", "content": "네, 말씀해 주세요."})]
     return {
-        "turn": no,
-        "event_time": f"2026-0{rng.randint(3, 8)}-{day:02d} 1{no % 9}:{rng.randint(10, 59)}:00.000",
-        "prev_question": None if no == 1 else "(이전 질문)",
-        "retrieved_data": json.dumps(docs, ensure_ascii=False),
-        # 도구 결과. 문서 검색 결과와 같은 성격이라 청크 풀로 들어간다.
-        # 대부분의 턴은 비어 있다 - 실제로도 도구를 안 타는 턴이 더 많다.
-        "tool_output": "[]",
-        "carried_turn_nos": carried,
-        "carried_turn_count": len(carried),
-        "memory": "" if no < 4 else "(앞 대화 요약)",
-        # 모델에 실제로 들어간 ~N-1 턴의 입력. turn 1 은 앞이 없어 null 이다 -
-        # "키가 없다"(옛 로그) 와 "있는데 앞이 없다" 가 다른 사실이라 둘 다 쓴다.
-        "history_input": None if no == 1 else {
-            "history_chat": [
-                m for n in carried
-                for m in ({"role": "user", "content": f"(턴 {n} 질문)"},
-                          {"role": "assistant", "content": f"(턴 {n} 답변)"})
-            ],
-            "memory": "" if no < 4 else "(앞 대화 요약)",
-            "retrieved_data": "[]",
-            # 구조체 배열이다. outputs 만 청크로 간다 - tool_calls 는 안 쓴다.
-            "tool_output": [] if no % 3 else [{
-                "turn_no": carried[0],
-                "tool_calls": [{"name": "lookup", "arguments": "{\"q\": \"x\"}"}],
-                "outputs": [f"{{\"turn\": {carried[0]}, \"hit\": 0}}"],
-            }],
+        "format_version": 1,
+        "chat_id": f"C-{conv_no:04d}",
+        "user": {"dept": dept, "job_grade": grade, "job_name": JOBS[dept]},
+        "answer_turn": {
+            "turn": no,
+            "event_time": f"2026-0{rng.randint(3, 8)}-{day:02d} 10:{rng.randint(10, 58)}:00.000",
+            "question": question,
+            "answer": answer,
+            "answer_model": "synth-model",
+            "answered_by": "platform_a" if conv_no % 4 else "platform_b",
+            "ask_on": "platform_a",
+            "fallback": "false" if conv_no % 4 else "true",
+            "retrieved": list(docs),
+            # 대부분의 턴은 도구를 안 탄다. 셋에 하나만 도구 결과를 붙인다.
+            "tools": [] if conv_no % 3 else [{
+                "calls": [{"name": "lookup", "arguments": "{\"q\": \"x\"}"}],
+                "outputs": [f"{{\"conv\": {conv_no}, \"hit\": 0}}"]}],
+            "memory": "" if lead < 2 else "(앞 대화 요약)",
+            "labels": {
+                "failure_answer_keywords": [],
+                "query_category_domain": None,
+                "query_category_request": None,
+                "context_category": rng.choice(CONTEXTS),
+                "emotion": {"result": emotion[1], "score": emotion[2],
+                            "alternatives": [{"label": emotion[0], "name": emotion[1], "probability": 0.95}]},
+            },
         },
-        "ask_on": "platform_a",
-        "answered_by": "platform_a" if no % 4 else "platform_b",
-        "route_intent": "search",
-        "fallback": "false" if no % 4 else "true",
-        "llm_response": answer,
-        "user_question": question,
-        "trace_matched": "True",
-        "llm_eval_result": None if label is None else label[1],
-        "llm_eval_score": None if label is None else float(label[2]),
-        "llm_eval_score_top1": None if label is None else label[2],
-        "llm_eval_alternatives": [] if label is None
-                            else [{"label": label[0], "name": label[1], "probability": 0.93},
-                                  {"label": "B", "name": "맥락 추가", "probability": 0.07}],
-        "llm_eval_context_summarized": no >= 4,   # 맥락이 길면 요약본으로 라벨을 매긴다
-        "llm_emotion_result": None if emotion is None else emotion[1],
-        "llm_emotion_score": None if emotion is None else emotion[2],
-        "llm_emotion_score_top1": None if emotion is None else emotion[2],
-        "llm_emotion_alternatives": [] if emotion is None
-                                    else [{"label": emotion[0], "name": emotion[1],
-                                           "probability": 0.95}],
-        "llm_emotion_context_summarized": no >= 4,
+        # 첫 턴이면 앞 맥락이 정말 비었다 (null 이 아니다 — null 은 "기록하지 않는 시스템").
+        "history": {"messages": messages, "retrieved": [], "tools": [],
+                    "memory": "" if lead < 2 else "(앞 대화 요약)"},
+        "prior_turn_count": lead,
+        "followup": {
+            "turn": no + 1,
+            "event_time": f"2026-0{rng.randint(3, 8)}-{day:02d} 11:{rng.randint(10, 58)}:00.000",
+            "question": complaint,
+        },
     }

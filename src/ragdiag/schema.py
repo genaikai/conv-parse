@@ -53,6 +53,9 @@ class Case:
     answered_by: str = ""           # 답변 턴의 축
     ask_on: str = ""
     fallback: str = ""
+    answer_model: str = ""          # 답변을 만든 모델. 결과 axes · 전달본 meta_data 로만 간다
+    # 다섯 축 (docs/input_spec.md "labels"). 판정은 읽지 않는다 — 결과에 그대로 싣는다.
+    labels: Optional[dict] = None
 
     @property
     def last_query(self) -> str:

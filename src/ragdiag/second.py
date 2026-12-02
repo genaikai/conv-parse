@@ -1,7 +1,7 @@
 """2차 판정 (LLM) — kev 가 모름이라 한 문항 **하나**를 일반 LLM 에 다시 묻는다.
 
 kev 뒤에 선다. 앞에 두면(LLM 이 요약을 쓰고 kev 가 그걸 채점) LLM 의 실수가 kev 의 확신으로
-바뀌어 아무도 안 본다. 뒤에 두면 LLM 이 틀려도 `sure=False` 안에 남아 사람이 본다
+바뀌어 아무도 안 본다. 뒤에 두면 LLM 이 틀려도 `kev_sure=False` 안에 남아 사람이 본다
 (docs/design/decision_tree_v4.md "모름 줄이기").
 
 입력은 그 단계가 kev 에 준 state 그대로와 그 문항의 지시문 · 선택지, 그리고 kev 의 p. 출력은

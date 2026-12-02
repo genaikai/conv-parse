@@ -51,6 +51,10 @@ def _step_line(step: dict) -> str:
     return f"{step['step']}: " + " · ".join(parts)
 
 
+def _result(axis: Optional[dict]) -> Optional[str]:
+    return axis.get("result") if axis else None
+
+
 def build_example(turn: dict) -> dict:
     text = turn.get("text") or {}
     v = turn["verdict"]
@@ -67,9 +71,17 @@ def build_example(turn: dict) -> dict:
         if text:
             analysis["근거_구절"] = {slot: text.get(slot, []) for slot in v["where"] if text.get(slot)}
     axes = turn.get("axes") or {}
+    labels = turn.get("labels") or {}
     analysis["meta_data"] = {"대화": turn.get("chat_id"), "턴": turn.get("turn"),
                              "부서": axes.get("부서", ""), "직급": axes.get("직급", ""),
-                             "직무": axes.get("직무", "")}
+                             "직무": axes.get("직무", ""),
+                             "답변_모델": axes.get("answer_model"),
+                             # 다섯 축은 결과 라벨만. 후보 분포 · 점수는 결과 파일에 남는다.
+                             "실패_키워드": labels.get("failure_answer_keywords"),
+                             "질문_도메인": _result(labels.get("query_category_domain")),
+                             "요청_유형": _result(labels.get("query_category_request")),
+                             "맥락_분류": labels.get("context_category"),
+                             "감정": _result(labels.get("emotion"))}
     return {
         "질문": text.get("question", NO_TEXT) if text else NO_TEXT,
         "답변": text.get("answer", NO_TEXT) if text else NO_TEXT,

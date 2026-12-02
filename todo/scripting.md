@@ -82,7 +82,7 @@ paths:
 RUN SUMMARY 도 남아 있다.
 
 ```bash
-python log_analysis/src/run.py --conv-data "$LOG" --turns "$TURNS"
+python log_analysis/src/run.py --cases "$CASES"
 case $? in
   0) ;;
   1) echo "결과가 온전치 않다. RUN SUMMARY 확인" >&2 ;;
@@ -141,7 +141,7 @@ LATEST=$(ls -1 output/[0-9]*_*.json | tail -1)
 ```json
 {"run": {...}, "summary": {"buckets": {"정상": 1, "근거": 3, ...}, "review_at": {...}},
  "turns": [{"chat_id": "...", "turn": 3, "event_time": "...", "target_turn": 2, "target_event_time": "...",
-            "verdict": {"bucket": "근거", "sure": true, "stopped_at": "근거 판정",
+            "verdict": {"bucket": "근거", "kev_sure": true, "stopped_at": "근거 판정",
                         "because": "근거 어디에도 질문의 답이 없었다", "where": [...]},
             "steps": [...], "flags": {...}, "axes": {...}, "text": {...}}]}
 ```
@@ -176,11 +176,9 @@ LATEST=$(ls -1 output/[0-9]*_*.json | tail -1)
 set -euo pipefail
 cd "$(dirname "$0")"          # 작업 폴더 가 기준이다
 
-LOG=${1:?분석할 로그 경로를 주세요}
-TURNS=${2:-}                  # 필터가 고른 턴 목록 (filter.md)
+CASES=${1:?케이스 파일 경로를 주세요}   # 필터 + 변환이 만든 JSONL (docs/input_spec.md)
 
-args=(--conv-data "$LOG")
-[[ -n "$TURNS" ]] && args+=(--turns "$TURNS")
+args=(--cases "$CASES")
 
 # 설정(configs/env.yaml)은 자동으로 잡힌다. venv 도 거기 적혀 있다.
 set +e

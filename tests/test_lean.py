@@ -37,7 +37,7 @@ def test_lean_payload_shows_the_confidence_of_no_and_the_word():
 def test_lean_no_passes_to_the_next_question_and_is_counted():
     t = _run({"complains": True, "refusal": 0.3, "emotion_only": 0.45, "no_doc": True})
     assert t.verdict.bucket == "generation"
-    assert t.verdict.because == taxonomy.BECAUSE["불만 판정:no_doc:yes"] and t.verdict.sure
+    assert t.verdict.because == taxonomy.BECAUSE["불만 판정:no_doc:yes"] and t.verdict.kev_sure
     assert t.steps[-1].answers["refusal"] == {"answer": LEAN_NO, "p": 0.7}
     assert t.flags[integrity.LEAN] == 2
 

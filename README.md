@@ -27,7 +27,7 @@
 1. **묶음은 kev 가 고르지 않는다** — 좁은 문항만 묻고, 코드가 순서대로 읽어 처음 걸리는 묶음을 붙인다.
 2. **단계마다 입력을 일부러 뺀다** — 더 주면 원인이 아니라 인상을 판정하게 된다.
 3. **모름은 흘리지 않는다** — 확신 없는 문항에서 멈춘다. 그 문항 하나를 LLM 이 이유와 함께 다시
-   보고(2차 판정, `sure=false`), 그래도 모름이면 검토. 막힌 문항이 곧 고칠 곳이다.
+   보고(2차 판정, `kev_sure=false`), 그래도 모름이면 검토. 막힌 문항이 곧 고칠 곳이다.
 
 | 문서 | 내용 |
 |---|---|
@@ -40,60 +40,25 @@
 
 ## 입력
 
-**대화 로그** (`--conv-data`) — 사용자 → 대화 → 턴. 턴 하나가 (질문, 답변) 한 쌍이다.
+**케이스 파일** (`--cases`) — JSONL, 한 줄에 케이스 하나. 규정은 [docs/input_spec.md](docs/input_spec.md).
+로그를 이 형식으로 바꾸는 코드와 **무엇을 판정할지 고르는 필터는 이식받는 시스템이 직접 쓴다** —
+시스템마다 로그 모양이 달라서다. 이 저장소는 형식을 정하고, 어긋난 줄을 줄 번호 · 자리로 짚어 거부한다.
 
 ```
-users[]
-  job_grade · db_dept_name · db_job_name          사용자 식별자는 로그에 없다
-  conversations[]
-    chat_id
-    turns[]
-      turn · event_time · user_question · llm_response
-      retrieved_data                        그 질문으로 검색된 청크
-      tool_output                           도구 결과. 문서와 같은 성격이고 답변에 들어간다
-      carried_turn_nos · carried_turn_count 이 턴을 답할 때 실제로 끌고 간 앞 턴들
-      memory                                서비스가 들고 있던 요약 (판정 LLM 엔 안 준다)
-      llm_eval_result · llm_eval_score · llm_eval_alternatives              대화 맥락 라벨 A~R
-      llm_emotion_result · llm_emotion_score · llm_emotion_alternatives     감정 라벨 A~I
-      llm_eval_context_summarized · llm_emotion_context_summarized          맥락을 요약해 라벨을
-                                                                            매겼는지 (읽지 않는다)
+format_version · chat_id · user{dept, job_grade, job_name}
+answer_turn     판정 대상 턴 N — question · answer · answer_model · retrieved · tools · memory · labels(다섯 축)
+history         모델이 턴 N 을 답할 때 받은 앞 맥락 — messages · retrieved · tools · memory (기록 안 하면 null)
+prior_turn_count
+followup        불만 턴 N+1 — turn · event_time · question
 ```
 
-`llm_eval_*` · `llm_emotion_*` 는 앞선 LLM 판정이 직전 턴을 보고 매긴 값이라 첫 턴에는 없다.
-**턴을 고르는 데만 쓰고 판정 LLM 에는 넘기지 않는다** — 넘기면 독립적인 두 번째 의견이어야
-할 판정이 첫 번째 의견의 확인 도장이 된다.
-
-**필터** (`--filter-data`, 선택) — 어느 턴을 볼지의 조건. 없으면 판정 가능한 후속 턴 전부.
-
-| 키 | 거는 곳 |
-|---|---|
-| `role` · `org` · `org_tree` | 직급 · 직위 · 부서 · 직무. `"전체"` 나 빈 값은 제한 없음 |
-| `turn` | 턴 구간 — `"1-5 턴"`, `"51 턴 이상"` |
-| `use_date` · `start_date` · `end_date` | 기간 |
-| `eval_range` · `emotion_range` | 점수 구간. alternatives 확률과 `query_scores` 로 **다시 계산한** 값에 건다 |
-| `eval_labels` · `emotion_labels` | 라벨. `"I. 매우부정"` 처럼 글자 · 이름 표기를 모두 받는다 |
-
-필터 대신 이미 고른 턴 목록(`chat_id` + `turn`, JSON 배열 또는 JSONL)을 `--turns` 로
-줄 수도 있다. 어느 쪽이든 **로그는 자르지 않고 전체를 넣는다** — 판정 대상이 고른 턴의
-직전 답변이기 때문이다.
-
-**eval.jsonl 경로** — conv-eval.json 이 너무 클 때. 턴마다 점수 · 라벨 · 조직 · 시각만 있는
-가벼운 eval.jsonl 로 **먼저 고르고**, 고른 턴의 본문만 CSV 에서 꺼낸다.
-
-```
-eval.jsonl + filter.json ──① assemble.py select (여기)──▶ selected.jsonl   좌표만: chat_id · event_time · target_event_time · n_prior
-selected.jsonl + csv     ──② lookup (사내 스크립트)   ──▶ records.jsonl    턴 N · N+1 레코드. 기본 보존
-records.jsonl            ──③ run.py --conv-data records.jsonl --turns selected.jsonl ──▶ 결과
-```
-
-② 는 저장소 밖이다 — CSV 를 아는 코드는 CSV 가 있는 곳에 둔다. 저장소는 ② 에게 파일 계약
-([docs/assemble.md](docs/assemble.md))과 `assemble.py check` 를 준다. filter.json 에 eval 조건
-(`eval_range` · `eval_labels`)이 있으면 ① 이 멈춘다 — eval.jsonl 에는 `llm_eval_*` 가 비어 온다.
+`labels`(실패 키워드 · 질문 도메인 · 요청 유형 · 맥락 분류 · 감정)는 **판정에 넘기지 않는다** —
+넘기면 독립적인 두 번째 의견이어야 할 판정이 첫 번째 의견의 확인 도장이 된다. 결과 파일에
+그대로, 전달본 `meta_data` 에 결과 라벨만 싣는다.
 
 ## 처리 흐름
 
-입력은 파싱 → 턴 고르기 → 짝짓기(불만 턴 N+1 ↔ 턴 N 의 답변 · 근거 · 도구 호출 · memory)를 거쳐
-Case 하나가 된다. 그 뒤는 **결정 트리**다 — 질문을 순서대로 묻고 처음 걸리는 묶음 하나를 붙인다.
+케이스 한 줄이 검증을 거쳐 Case 하나가 된다 (불만 턴 N+1 ↔ 턴 N 의 답변 · 근거 · 도구 결과 · memory). 그 뒤는 **결정 트리**다 — 질문을 순서대로 묻고 처음 걸리는 묶음 하나를 붙인다.
 
 ```
 Case
@@ -104,7 +69,7 @@ Case
  근거 판정       네 칸(이번 청크 · 도구 결과 · 앞 턴 근거 · 메모리)   kev 1요청 ─▶ 전부 → 생성 · 없음 → 근거
                  에 답이 있었나. 전체 문항이 정한다                   5문항       일부 → 다음
  불만 부분 근거  불만이 가리키는 부분의 근거가 있었나                 kev 1요청 ─▶ 예 → 생성 · 아니오 → 근거
- 어디서든 모름    2차 판정 (LLM) — 그 문항 하나를 이유와 함께 다시. 답하면 이어 감 (sure=false)
+ 어디서든 모름    2차 판정 (LLM) — 그 문항 하나를 이유와 함께 다시. 답하면 이어 감 (kev_sure=false)
                                                                              ─▶ LLM 도 모름이면 검토
 ```
 
@@ -183,7 +148,7 @@ Case
 ```json
 {
   "chat_id": "c-0192", "turn": 4, "event_time": "…", "target_turn": 3, "target_event_time": "…",
-  "verdict": { "bucket": "생성", "sure": true, "stopped_at": "근거 판정",
+  "verdict": { "bucket": "생성", "kev_sure": true, "stopped_at": "근거 판정",
                "because": "근거에 답이 전부 있었는데 답변이 살리지 못했다", "where": ["이번 턴 검색 청크"] },
   "steps": [
     { "step": "코드 확정", "rules": { "자원 부족 문구": "아니오", "빈 답변": "아니오", "붕괴": "아니오" } },
@@ -200,7 +165,7 @@ Case
 `because` 는 멈춘 자리마다 고정 문장이라 같은 결론은 늘 같은 문장이고, 전달본 · 대시보드가 그
 문장으로 센다. `steps` 의 `p` 는 보인 답의 확신이다 ("아니오 0.95" = 확신 있는 아니오), 모름일
 때만 P(예). 검토면 `stopped_at` 이 `"불만 판정 · <문항 문장>"` 이다. 2차 판정을 거친 턴은
-`verdict.second_pass` 에 "어느 문항, kev p 얼마, LLM 뭐라 했나" 가 있고 `sure` 가 false 다. `text`
+`verdict.second_pass` 에 "어느 문항, kev p 얼마, LLM 뭐라 했나" 가 있고 `kev_sure` 가 false 다. `text`
 는 `--no-text` 로 뺀다. 판정이 실패한 턴은 식별자와 `error` 만 남는다 (`[단계] 예외` · `[단계] 낙오`).
 
 `output/<끝난시각>_<로그>_<필터>_summary.txt` — 실행 조건, 입력 형식 대조, 지표. 화면 끝에도 같은 것이 찍힌다.
@@ -238,15 +203,15 @@ export LLM_API_URL=http://<서버>:8000      # OpenAI 호환 서버
 export LLM_API_KEY=<키>
 
 ./venv/bin/python src/run.py --check-llm        # 서버 · 모델 · 1회 소요시간 점검
-./venv/bin/python src/run.py --dry-run          # LLM 없이 턴 고르기까지 (로그가 없으면 합성 데이터)
-./venv/bin/python src/run.py --conv-data <로그.json> --filter-data <필터.json>
+./venv/bin/python src/run.py --dry-run          # LLM 없이 입력 검증까지 (--cases 가 없으면 합성 데이터)
+./venv/bin/python src/run.py --cases <케이스.jsonl>
 ./venv/bin/python src/handover.py output/<결과.json>   # 실무 전달본 (LLM 호출 없음)
 ./venv/bin/python -m pytest tests/ -q           # LLM 없이 도는 전부
 ```
 
 | 옵션 | 뜻 |
 |---|---|
-| `--turns <목록>` | 필터 대신 고른 턴 목록. `--conv-data` 가 records.jsonl 이면 `assemble.py select` 가 낸 selected.jsonl (필수) |
+| `--cases <파일>` | 케이스 JSONL ([docs/input_spec.md](docs/input_spec.md)). 파일의 케이스 전부를 판정한다 |
 | `--limit N` · `--workers N` | 앞에서 N건만 · 동시 판정 턴 수 |
 | `--no-cache` | `.cache/` 의 판정을 재사용하지 않는다 |
 | `--no-progress` | LLM 단계의 진행 표시를 끈다 (기본은 stderr 에 한 줄 — `(실패 N · 포기 M)` 까지) |
@@ -262,10 +227,9 @@ cp configs/env.example.yaml configs/env.yaml   # 커밋되지 않는다
 python src/run.py --config configs/env.yaml --dry-run
 ```
 
-- 판정 기준(kev 확신 임계 0.9 · 서비스 오류 확정 문구 · 재구성 턴 수 3)도 설정에서 바꾼다. 플래그가 없는 키는 `--set 키=값` 으로 준다.
-- `llm_eval` · `llm_emotion` 의 **라벨 표는 `configs/query_taxonomy.md` · `configs/emotion_taxonomy.md`**
-  에 있고 저장소에 함께 다닌다(형식: `A. 이름 -> 점수`). 분류 체계가 바뀌면 이 문서만 고친다.
-  다른 점수표로 돌려보려면 `labels.query` · `labels.emotion` 으로 덮어쓴다.
+- 판정 기준(kev 확신 임계 0.9 · 서비스 오류 확정 문구)도 설정에서 바꾼다. 플래그가 없는 키는 `--set 키=값` 으로 준다.
+- `configs/query_taxonomy.md` · `configs/emotion_taxonomy.md` 는 운영 쪽 필터가 참고할 라벨 표다.
+  conv-parse 는 읽지 않는다 (필터가 이식받는 쪽으로 넘어갔다).
 - 실행 환경에서는 `llm.timeout_sec` 를 **120 정도로** 낮추는 것을 권한다. 낙오 기준이 서기 전(절반이
   끝나기 전)에 걸린 턴은 HTTP 타임아웃까지 기다리는데, 기본 600초는 사실상 무한 대기다.
 - claude CLI · Anthropic API 로 판정하려면 `tools/dev_run.py` — 인자와 코드 경로가 같다.
@@ -287,7 +251,6 @@ python src/run.py --config configs/env.yaml --dry-run
 ```
 src/
   run.py              진입점 — 판정
-  assemble.py         진입점 — eval.jsonl 경로 (select · check · example)
   handover.py         진입점 — 실무 전달본 (결과 파일만 읽는다)
   dashboard.py        대시보드
   ragdiag/
@@ -297,15 +260,15 @@ src/
       complaint/  evidence/  complaint_evidence/   kev 단계 셋 — 불만 판정 · 근거 판정 · 불만 부분 근거 판정
       classification/  llm_fallback/  filter_fp/  failures/   집계
       handover/                               전달본 — JUDGES 에 없다. handover.py 가 부른다
-    conv.py · filters.py · labels.py · assemble.py   로그 파싱 · 짝짓기 · 필터 · eval.jsonl 조립 (여기 전용)
+    cases.py                                  케이스 JSONL 검증 → Case (docs/input_spec.md)
     taxonomy.py · questions.py                묶음 · 단계 · 이유 문장 / kev 문항 (원본 두 곳)
     judge.py · decide.py · backends.py        kev 호출 · 캐시 · 에뮬레이션 · LLM 접속
     second.py · abbrev.py                     2차 판정 (LLM) · ④ 입력 축약 (kev 500 · 422 폴백)
     results.py · schema.py                    턴 판정 결과(StepResult · Verdict) · Case
     output.py · pipeline.py · progress.py     결과 JSON · 단계별 함수 · 진행 표시
     textfmt.py                                터미널 표 정렬 (표시 폭)
-    __main__.py · config.py · contracts.py · summary.py   실행 · 설정 · 입력 대조 · 요약
-    fixtures/         합성 데이터 · v4 사례(출구마다 하나) · eval.jsonl 예시
+    __main__.py · config.py · summary.py      실행 · 설정 · 요약
+    fixtures/         합성 케이스 · v4 사례(출구마다 하나)
 tools/                개발 장비 전용 (claude CLI · API 백엔드)
 ```
 

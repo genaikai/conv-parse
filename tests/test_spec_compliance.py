@@ -121,10 +121,9 @@ def test_synth_default_stays_small_enough_for_a_smoke_run():
     """
     from ragdiag.fixtures.synth import generate
 
-    payload = generate(seed=0)
-    turns = payload["metadata"]["total_turns"]
-    assert turns < 500, (
-        f"기본 합성 데이터가 {turns}턴이다. 규모는 cases= 로 키운다 - "
+    n = len(generate(seed=0))
+    assert n < 500, (
+        f"기본 합성 데이터가 {n}건이다. 규모는 cases= 로 키운다 - "
         "기본값은 스모크가 감당할 크기여야 한다.")
 
 
@@ -137,14 +136,12 @@ def test_synth_scales_without_losing_the_planted_signal():
     from ragdiag.fixtures.synth import generate
 
     big = generate(seed=0, cases=500)
-    turns = big["metadata"]["total_turns"]
-    assert turns > 500, f"cases=500 인데 {turns}턴뿐이다"
+    assert len(big) >= 500, f"cases=500 인데 {len(big)}건뿐이다"
 
     # 해외영업팀에 검색 실패를 몰아 두었다. 그 부서의 질문에는 해외 규정 문서가
     # 붙고, 그 문서에는 답이 없다 - 그게 코퍼스 보강 화면이 세는 신호다.
     def questions(dept):
-        return [t["user_question"] for u in big["users"] if u["db_dept_name"] == dept
-                for c in u["conversations"] for t in c["turns"]]
+        return [r["answer_turn"]["question"] for r in big if r["user"]["dept"] == dept]
 
     oversea = sum("해외" in q or "유럽" in q or "미주" in q for q in questions("해외영업팀"))
     control = sum("해외" in q or "유럽" in q or "미주" in q for q in questions("인사팀"))
@@ -152,16 +149,16 @@ def test_synth_scales_without_losing_the_planted_signal():
         f"해외영업팀 {oversea}건 vs 인사팀 {control}건 - 편중이 사라졌다")
 
 
-def test_synth_output_satisfies_the_contract():
-    """계약이 바뀌면 합성 데이터도 따라 바뀌어야 한다.
+def test_synth_output_satisfies_the_input_spec():
+    """규정(docs/input_spec.md)이 바뀌면 합성 데이터도 따라 바뀌어야 한다.
 
-    어긋나면 여기서는 도는 코드가 실행 환경에서 죽는다.
+    어긋나면 --dry-run 스모크가 규정 위반으로 멈춘다.
     """
-    from ragdiag.contracts import check_log
+    from ragdiag.cases import validate
     from ragdiag.fixtures.synth import generate
 
-    report = check_log(generate(seed=0))
-    assert report.ok, "\n".join(m.line() for m in report.mismatches)
+    problems = [p for rec in generate(seed=0) for p in validate(rec)]
+    assert not problems, "\n".join(problems[:10])
 
 
 def test_run_summary_lines_fit_eighty_columns():
@@ -181,8 +178,8 @@ def test_run_summary_lines_fit_eighty_columns():
                      "max_tokens=24,000(설정 llm.max_tokens)")
     cond.add("동시", "8", "설정 run.workers")
 
-    summary = RunSummary(version="v9.9", args="--conv-data x " * 8,
-                         setup=cond.compact(), input_shape="3 users / 6 conv / 18 turns")
+    summary = RunSummary(version="v9.9", args="--cases x " * 8,
+                         setup=cond.compact(), input_shape="입력 cases.jsonl: 케이스 18건")
     for line in summary.render().splitlines():
         assert display_width(line) <= 80, f"{display_width(line)}칸: {line!r}"
 
@@ -192,105 +189,59 @@ def test_run_summary_lines_fit_eighty_columns():
         assert value in joined, f"{value} 가 잘렸다: {joined!r}"
 
 
-def test_prev_question_accepts_the_shape_the_real_log_uses():
-    """실행 환경로그의 prev_question 은 list 다 (2026-09-01, 16,141건).
-
-    계약이 str 만 받으면 매 실행마다 MISMATCH 한 줄이 뜨는데, 파이프라인은 이
-    필드를 읽지 않으므로 판정은 멀쩡하다. 계약 위반 줄은 "판정이 틀렸을 수 있다"는
-    뜻이어야 한다 - 거기 잡음이 섞이면 실행 환경에서 그 줄 자체를 안 보게 된다.
-    """
-    from ragdiag.contracts import check_log
-    from ragdiag.fixtures.synth import generate
-
-    payload = generate(seed=0)
-    for user in payload["users"]:
-        for conv in user["conversations"]:
-            for turn in conv["turns"]:
-                turn["prev_question"] = ["앞 질문 1", "앞 질문 2"]
-
-    report = check_log(payload)
-    assert report.ok, "\n".join(m.line() for m in report.mismatches)
-
-
-def test_unused_fields_do_not_count_as_contract_violations():
-    """안 쓰는 필드의 어긋남은 노트로 내려가고, 쓰는 필드는 그대로 위반이다."""
-    from ragdiag.contracts import check_log
-    from ragdiag.fixtures.synth import generate
-
-    payload = generate(seed=0)
-    for user in payload["users"]:
-        for conv in user["conversations"]:
-            for turn in conv["turns"]:
-                # route_intent 는 받아만 두고 판정에 안 쓴다. prev_question 이
-                # 여기 있었는데 pre_queries 의 2순위가 되면서 쓰는 필드로 올라갔다.
-                turn["route_intent"] = {"안": "쓰는 필드"}
-                turn["llm_eval_score"] = "쓰는 필드"
-
-    report = check_log(payload)
-    assert [m.field for m in report.mismatches] == ["llm_eval_score"], (
-        [m.line() for m in report.mismatches])
-    # tool_calls 는 "없어도 되는 키" 라 합성 로그에 없으면 노트 한 줄이 더 붙는다.
-    assert [m.field for m in report.notes if m.kind != "absent"] == ["route_intent"], (
-        [m.line() for m in report.notes])
-    assert not report.ok, "쓰는 필드가 어긋났으므로 ok 가 아니다"
-
-
 # ---------------------------------------------------------------------------
 # C3 · 3.2 — 실데이터 값이 화면으로 새지 않는다
 # ---------------------------------------------------------------------------
 
-def test_contract_mismatch_reports_types_not_values():
-    """계약 위반 메시지에 실제 값이 실리면 그게 유출 경로다.
+def test_input_violation_reports_types_not_values():
+    """규정 위반 메시지에 실제 값이 실리면 그게 유출 경로다. 타입 이름까지만 적는다."""
+    from ragdiag.cases import validate
 
-    타입 이름과 건수까지만 적는다.
-    """
-    from ragdiag.contracts import TURN_SCHEMA, validate
+    rec = {"format_version": "비밀사번-12345", "chat_id": ["김철수"], "user": "김철수 연봉",
+           "answer_turn": {"turn": "비밀사번-12345", "question": 1},
+           "history": {"messages": [{"role": "김철수", "content": "x"}]},
+           "prior_turn_count": "비밀", "followup": {}}
+    lines = validate(rec)
+    assert lines
+    for line in lines:
+        assert "비밀" not in line and "김철수" not in line, line
 
-    rows = [{"turn": "비밀사번-12345", "user_question": "김철수 연봉이 얼마야"}]
-    for m in validate(rows, TURN_SCHEMA, "turn"):
-        assert "비밀사번" not in m.line()
-        assert "김철수" not in m.line()
 
-
-def test_contract_mismatch_is_transcribable():
+def test_input_violation_is_transcribable():
     """`validation failed` 같은 메시지는 규격에서 결함이다.
 
-    무엇이 어떻게 어긋났는지가 나와야 사람이 옮겨 적고 contracts.py 를 고친다.
+    무엇이 어떻게 어긋났는지가 나와야 이식받는 쪽이 변환 코드를 고친다.
     """
-    from ragdiag.contracts import TURN_SCHEMA, validate
+    from ragdiag.cases import validate
+    from ragdiag.fixtures.synth import generate
 
-    rows = [{"turn": "1", "user_question": "질문", "새필드": 1}]
-    lines = [m.line() for m in validate(rows, TURN_SCHEMA, "turn")]
-    assert any("turn.turn" in l and "str" in l for l in lines), lines
-    assert any("새필드" in l for l in lines), "새 필드는 관찰가 된다"
+    rec = generate(n=1, seed=0)[0]
+    rec["answer_turn"]["turn"] = "1"
+    rec["새필드"] = 1
+    lines = validate(rec)
+    assert any(l.startswith("answer_turn.turn") and "str" in l for l in lines), lines
+    assert any(l.startswith("새필드") for l in lines), "모르는 키는 자리를 짚어 거부된다"
 
 
 def test_run_summary_prints_every_required_row():
     """규격 3.2 의 블록. 성공·실패 무관하게 이 줄들이 있어야 한다."""
-    from ragdiag.contracts import Mismatch
     from ragdiag.summary import RunSummary
 
     text = RunSummary(
-        version="v0.4 (a1b2c3d)", input_shape="1,204,331 rows",
-        contract_ok=24,
-        contract_mismatches=[Mismatch("turn", "grade", "allowed", "허용값 밖 12건")],
+        version="v0.4 (a1b2c3d)", input_shape="입력 cases.jsonl: 케이스 1,204건",
         metrics=[("auc", "0.8123")], runtime_sec=412, peak_gb=6.2,
         status="OK",
     ).render()
-    for row in ("version", "input", "contract", "metrics", "runtime", "status"):
+    for row in ("version", "input", "metrics", "runtime", "status"):
         assert f"{row:<10}:" in text, f"{row} 줄이 없다:\n{text}"
-    assert "MISMATCH" in text
-    assert "turn.grade" in text
 
 
 def test_run_summary_lines_fit_80_columns():
     """옮겨 적는 사람을 위해 한 줄에 한 항목, 80자 이내."""
-    from ragdiag.contracts import Mismatch
     from ragdiag.summary import RunSummary
 
     text = RunSummary(
         version="v" * 40, input_shape="x" * 80,
-        contract_mismatches=[Mismatch("turn", "f" * 40, "k", "d" * 80)],
         metrics=[("m" * 40, "v" * 60)],
     ).render()
     long = [l for l in text.splitlines() if len(l) > 80]
@@ -332,19 +283,17 @@ def test_exit_codes_match_the_scripting_contract(tmp_path):
 
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    log.write_text(json.dumps(generate(n=1, seed=0)[0], ensure_ascii=False) + "\n", encoding="utf-8")
 
-    assert _entry(["--conv-data", str(log), "--dry-run"], tmp_path).returncode == 0
+    assert _entry(["--cases", str(log), "--dry-run"], tmp_path).returncode == 0
 
-    # 시작도 못 하는 것들
-    assert _entry(["--conv-data", str(tmp_path / "없다.json")], tmp_path).returncode == 2
-
-    # 돌았지만 볼 턴이 없다
-    turns = tmp_path / "turns.json"
-    turns.write_text("[]", encoding="utf-8")
-    got = _entry(["--conv-data", str(log), "--turns", str(turns)], tmp_path)
-    assert got.returncode == 1, got.stdout + got.stderr
+    # 시작도 못 하는 것들 — 없는 파일, 규정 위반
+    assert _entry(["--cases", str(tmp_path / "없다.jsonl")], tmp_path).returncode == 2
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("{}\n", encoding="utf-8")
+    got = _entry(["--cases", str(bad), "--dry-run"], tmp_path)
+    assert got.returncode == 2, got.stdout + got.stderr
 
 
 def test_run_summary_goes_to_stdout_and_progress_to_stderr(tmp_path):
@@ -356,10 +305,10 @@ def test_run_summary_goes_to_stdout_and_progress_to_stderr(tmp_path):
 
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    log.write_text(json.dumps(generate(n=1, seed=0)[0], ensure_ascii=False) + "\n", encoding="utf-8")
 
-    got = _entry(["--conv-data", str(log), "--dry-run"], tmp_path)
+    got = _entry(["--cases", str(log), "--dry-run"], tmp_path)
     assert "RUN SUMMARY" in got.stdout, "요약은 stdout 이다"
     assert "RUN SUMMARY" not in got.stderr
     assert "실행 조건" in got.stderr, "진행 상황은 stderr 다"

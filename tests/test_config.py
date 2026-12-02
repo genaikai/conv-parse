@@ -35,8 +35,8 @@ def restore_settings():
     """설정 적용은 모듈 전역을 바꾼다. 테스트끼리 새지 않게 되돌린다."""
     names = ["KEV_CONFIDENT", "KEV_PASS_THROUGH", "KEV_URL",
              "SERVICE_ERROR_TEMPLATES",
-             "MAX_HISTORY_TURNS", "DEFAULT_WORKERS",
-             "ORG_CANDIDATE_FIELDS", "FILTER_ANY_VALUES", "CACHE_DIR"]
+             "DEFAULT_WORKERS",
+             "ORG_CANDIDATE_FIELDS", "CACHE_DIR"]
     saved = {n: getattr(settings, n) for n in names}
     yield
     for n, v in saved.items():
@@ -52,6 +52,11 @@ def write(tmp_path, text: str):
 # ---------------------------------------------------------------------------
 # 계산 전에 죽는가
 # ---------------------------------------------------------------------------
+
+def write_cases(path, records):
+    """합성 케이스를 JSONL 로 (docs/input_spec.md)."""
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
+
 
 def test_missing_config_file_names_the_path(tmp_path):
     with pytest.raises(ConfigError) as e:
@@ -201,23 +206,6 @@ def test_kev_confident_reaches_the_reader(tmp_path, restore_settings):
     assert read_noul(Answer("noul", p=0.8)) == "예", "임계값이 읽는 쪽까지 도달하지 않았다"
 
 
-def test_history_turns_reaches_the_parser(tmp_path, restore_settings):
-    """기본 인자가 def 시점에 굳으면 여기서 걸린다."""
-    import inspect
-
-    from ragdiag import conv
-
-    sig = inspect.signature(conv.to_case)
-    assert sig.parameters["history_turns"].default is None, (
-        "기본 인자에 settings 값을 박으면 def 시점에 굳어 --config 가 안 먹는다")
-
-    apply(load(write(tmp_path, """
-        run:
-          history_turns: 1
-    """)))
-    assert settings.MAX_HISTORY_TURNS == 1
-
-
 def test_no_default_argument_binds_a_settings_value():
     """전수 검사 — 새로 짠 함수가 같은 함정을 밟지 않게."""
     import pathlib
@@ -324,60 +312,8 @@ def test_env_first_falls_back(monkeypatch):
     assert env_first(KEY_VARS, "EMPTY") == "EMPTY"
 
 
-def test_label_file_from_config_overrides_the_shipped_table(tmp_path):
-    """다른 점수표로 돌려보려면 문서를 가리킨다. 형식은 `A. 이름 -> 점수`."""
-    from ragdiag import labels as mod
-
-    doc = tmp_path / "q.md"
-    doc.write_text("# 그룹\nA. 어떤 라벨 -> 80\nB. 다른 라벨 -> 20\n", encoding="utf-8")
-    cfg = tmp_path / "c.yaml"
-    cfg.write_text(f"labels:\n  query: {doc}\n", encoding="utf-8")
-
-    changed = apply(load(cfg))
-    assert any("labels.query" in c for c in changed), changed
-    assert mod.QUERY_LABELS["A"].name == "어떤 라벨"
-    assert mod.DEFAULT_QUERY_SCORES["A"] == 80
-
-
-def test_missing_label_file_dies_before_computing(tmp_path):
-    """가리킨 문서가 없으면 여기서 죽는다 - 조용히 딴 표로 도는 것이 최악이다."""
-    cfg = tmp_path / "c.yaml"
-    cfg.write_text(f"labels:\n  query: {tmp_path}/없는파일.md\n", encoding="utf-8")
-    with pytest.raises(ConfigError) as e:
-        apply(load(cfg))
-    assert "라벨 파일이 없습니다" in str(e.value)
-
-
-def test_unparseable_label_file_is_rejected(tmp_path):
-    cfg = tmp_path / "c.yaml"
-    doc = tmp_path / "q.md"
-    doc.write_text("이건 라벨 형식이 아니다\n", encoding="utf-8")
-    cfg.write_text(f"labels:\n  query: {doc}\n", encoding="utf-8")
-    with pytest.raises(ConfigError) as e:
-        apply(load(cfg))
-    assert "하나도 읽지 못했습니다" in str(e.value)
-
-
-def test_filter_with_labels_needs_no_extra_setup(tmp_path):
-    """표가 코드에 있으니 라벨 조건을 건 필터가 아무 준비 없이 돈다.
-
-    전에는 여기서 LabelTableMissing 으로 죽었다 - 실값 파일을 안 챙기면 필터가
-    조용히 0건을 돌려줬기 때문이다. 표를 되돌리면서 그 실패 모드 자체가 없어졌다.
-    """
-    import json
-
-    from ragdiag.filters import load_filter
-
-    path = tmp_path / "f.json"
-    path.write_text(json.dumps(
-        {"state": {"emotion_labels": ["I. 감정인디아"], "eval_range": [0, 60]}}),
-        encoding="utf-8")
-    spec = load_filter(path)
-    assert spec.emotion_letters == {"I"} and spec.eval_range == (0, 60)
-
-
 def test_must_fill_keys_are_marked_in_the_example():
-    """반드시 채울 넷만 표시한다. 경로는 실행할 때 --conv-data 로 줘도 된다.
+    """반드시 채울 넷만 표시한다. 경로는 실행할 때 --cases 로 줘도 된다.
 
     30개 키가 대부분 null 인 파일에서 반드시 채울 것이 묻히면, 안 채운 채
     돌리고 30분 뒤에 알게 된다.
@@ -418,12 +354,12 @@ def test_configured_venv_is_switched_into(tmp_path):
     if not other.exists() or _sys.prefix == _sys.base_prefix:
         pytest.skip("이 장비에서는 venv 밖 파이썬을 특정할 수 없다")
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    write_cases(log, generate(n=1, seed=0))
     cfg = tmp_path / "env.yaml"
     cfg.write_text(f"paths:\n  venv: {_sys.prefix}\n", encoding="utf-8")
 
-    proc = _run_entry(["--conv-data", str(log), "--config", str(cfg), "--dry-run"],
+    proc = _run_entry(["--cases", str(log), "--config", str(cfg), "--dry-run"],
                       cwd=tmp_path, python=other)
     assert proc.returncode == 0, proc.stderr[-800:]
     assert "[venv]" in proc.stderr, "갈아탄 사실을 알려야 한다\n" + proc.stderr[-400:]
@@ -436,12 +372,12 @@ def test_no_switch_when_already_in_the_configured_venv(tmp_path):
 
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    write_cases(log, generate(n=1, seed=0))
     cfg = tmp_path / "env.yaml"
     cfg.write_text(f"paths:\n  venv: {_sys.prefix}\n", encoding="utf-8")
 
-    proc = _run_entry(["--conv-data", str(log), "--config", str(cfg), "--dry-run"],
+    proc = _run_entry(["--cases", str(log), "--config", str(cfg), "--dry-run"],
                       cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr[-500:]
     assert "[venv]" not in proc.stderr, "이미 그 venv 인데 갈아탔다 (루프 위험)"
@@ -562,13 +498,13 @@ def test_work_folder_config_is_found_without_the_flag(tmp_path):
     """
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    write_cases(log, generate(n=1, seed=0))
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "env.yaml").write_text("run:\n  workers: 6\n",
                                                    encoding="utf-8")
 
-    proc = _run_entry(["--conv-data", "conv.json", "--dry-run"], cwd=tmp_path)
+    proc = _run_entry(["--cases", "cases.jsonl", "--dry-run"], cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr[-500:]
     assert "자동 (작업 폴더)" in proc.stderr, proc.stderr[-400:]
     assert "동시" in proc.stderr and "6" in proc.stderr
@@ -578,10 +514,10 @@ def test_missing_work_folder_config_is_visible(tmp_path):
     """없으면 기본값으로 도는 것은 그대로다. 다만 없다는 사실이 화면에 남아야 한다."""
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    write_cases(log, generate(n=1, seed=0))
 
-    proc = _run_entry(["--conv-data", "conv.json", "--dry-run"], cwd=tmp_path)
+    proc = _run_entry(["--cases", "cases.jsonl", "--dry-run"], cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr[-500:]
     assert "configs/env.yaml 이 없다" in proc.stderr, proc.stderr[-400:]
 
@@ -602,13 +538,13 @@ def test_cli_flag_beats_the_config(tmp_path):
     """CLI 가 최상위다. 한 번만 다르게 돌려보는 길이 막히면 안 된다."""
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    write_cases(log, generate(n=1, seed=0))
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "env.yaml").write_text("run:\n  workers: 6\n",
                                                    encoding="utf-8")
 
-    proc = _run_entry(["--conv-data", "conv.json", "--workers", "3", "--dry-run"],
+    proc = _run_entry(["--cases", "cases.jsonl", "--workers", "3", "--dry-run"],
                       cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr[-500:]
     assert "--workers" in proc.stderr, "어느 쪽이 이겼는지 화면에 남아야 한다"
@@ -718,7 +654,7 @@ def _run_against_stub(args: list[str], cwd) -> "subprocess.CompletedProcess":
 
 
 def test_entry_script_runs_without_pythonpath(tmp_path):
-    """python <저장소>/src/run.py --conv-data ... --filter-data ... --output-dir ...
+    """python <저장소>/src/run.py --cases ... --output-dir ...
 
     실행 환경에서 PYTHONPATH 를 매번 붙이지 않아도 되게 둔 진입점이다.
     `PYTHONPATH=사본의 src python -m ragdiag` 와 같은 일을 한다.
@@ -732,15 +668,14 @@ def test_entry_script_runs_without_pythonpath(tmp_path):
     root = Path(__file__).resolve().parents[1]
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv_eval.json"
-    log.write_text(json.dumps(generate(n=2, seed=0), ensure_ascii=False),
-                   encoding="utf-8")
+    log = tmp_path / "conv_eval.jsonl"
+    write_cases(log, generate(n=2, seed=0))
     out = tmp_path / "outputs"
 
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     proc = subprocess.run(
         [sys.executable, str(root / "src" / "run.py"),
-         "--conv-data", str(log), "--output-dir", str(out), "--dry-run"],
+         "--cases", str(log), "--output-dir", str(out), "--dry-run"],
         capture_output=True, text=True, env=env, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "RUN SUMMARY" in proc.stdout
@@ -760,38 +695,23 @@ def test_output_dir_is_created_and_holds_both_artifacts(tmp_path):
     root = Path(__file__).resolve().parents[1]
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv_eval.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False),
-                   encoding="utf-8")
+    log = tmp_path / "conv_eval.jsonl"
+    write_cases(log, generate(n=1, seed=0))
     out = tmp_path / "없던" / "디렉터리"
 
     proc = _run_against_stub([
-         "--conv-data", str(log), "--output-dir", str(out)],
+         "--cases", str(log), "--output-dir", str(out)],
         cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
-    results = list(out.glob("*_conv_eval_all.json"))
+    results = list(out.glob("*_conv_eval.json"))
     summaries = list(out.glob("*_summary.txt"))
     assert results, f"결과 파일이 없다: {list(out.iterdir())}"
     assert summaries, "RUN SUMMARY 사본이 없다"
     assert "RUN SUMMARY" in summaries[0].read_text(encoding="utf-8")
 
 
-def test_filter_keeps_the_old_flag_name(tmp_path):
-    """--filter 로 적어둔 스크립트가 있을 수 있다. 둘 다 받는다."""
-    import argparse
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1]
-    proc = subprocess.run([sys.executable, str(root / "src" / "run.py"), "--help"],
-                          capture_output=True, text=True)
-    assert "--filter-data" in proc.stdout
-    assert "--filter" in proc.stdout
-
-
-def test_output_filename_carries_time_log_and_filter(tmp_path):
-    """<시각>_<로그>_<필터>.json. 이름만 보고 언제 · 무엇을 · 어떤 조건으로 돌렸는지 안다.
+def test_output_filename_carries_time_and_input(tmp_path):
+    """<시각>_<입력>.json. 이름만 보고 언제 · 무엇을 돌렸는지 안다.
 
     실행 환경에서는 결과를 가져올 수 없어 이 파일들이 그 자리에 계속 쌓인다.
     시각이 앞이라 이름순이 곧 시간순이다.
@@ -805,11 +725,11 @@ def test_output_filename_carries_time_log_and_filter(tmp_path):
     root = Path(__file__).resolve().parents[1]
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv_eval.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "conv_eval.jsonl"
+    write_cases(log, generate(n=1, seed=0))
 
     proc = _run_against_stub([
-         "--conv-data", str(log)],
+         "--cases", str(log)],
         cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
 
@@ -819,8 +739,8 @@ def test_output_filename_carries_time_log_and_filter(tmp_path):
     results = [p for p in out.glob("*.json")]
     assert results, f"결과 파일이 없다: {list(out.iterdir())}"
 
-    name = re.fullmatch(r"(\d{8}-\d{6})_conv_eval_all\.json", results[0].name)
-    assert name, f"이름이 <시각>_<로그>_<필터> 가 아니다: {results[0].name}"
+    name = re.fullmatch(r"(\d{8}-\d{6})_conv_eval\.json", results[0].name)
+    assert name, f"이름이 <시각>_<입력> 이 아니다: {results[0].name}"
     # 요약은 같은 이름에 _summary.txt - 나란히 정렬되어 짝을 찾을 수 있다
     assert (out / f"{results[0].stem}_summary.txt").exists(), "결과와 RUN SUMMARY 의 이름이 다르다"
 
@@ -835,12 +755,12 @@ def test_out_flag_overrides_the_timestamp(tmp_path):
     root = Path(__file__).resolve().parents[1]
     from ragdiag.fixtures.synth import generate
 
-    log = tmp_path / "conv_eval.json"
-    log.write_text(json.dumps(generate(n=1, seed=0), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "conv_eval.jsonl"
+    write_cases(log, generate(n=1, seed=0))
     fixed = tmp_path / "고정경로.json"
 
     proc = _run_against_stub([
-         "--conv-data", str(log), "--out", str(fixed)],
+         "--cases", str(log), "--out", str(fixed)],
         cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert fixed.exists(), "--out 경로에 안 썼다"

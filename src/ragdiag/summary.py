@@ -4,9 +4,8 @@
 사람이 화면을 보고 옮겨 적은 것뿐이다. 그래서 이 블록은 **성공·실패 무관하게**
 마지막에 찍고, 한 줄에 한 항목, 옮겨 적기 쉽게 짧게 쓴다.
 
-계약 위반이 이 출력의 핵심이다. `validation failed` 같은 줄은 여기서 결함이다 —
-옮겨 적을 것이 없기 때문이다. 무엇이 어떻게 어긋났는지가 그대로 나와야 다음
-사이클에서 contracts.py 를 고칠 수 있다.
+입력이 규정(docs/input_spec.md)에서 어긋나면 cases.load_cases 가 줄 번호와 자리를 찍고
+멈춘다. `validation failed` 같은 줄은 결함이다 — 옮겨 적을 것이 없기 때문이다.
 
 실데이터의 개별 값·식별자는 찍지 않는다. 건수와 타입 이름까지다.
 """
@@ -168,11 +167,8 @@ class RunSummary:
     # 인자만으로는 재현이 안 된다. 설정 파일과 환경변수가 값을 덮고, 모델은
     # 서버에서 자동 탐지될 수 있다. 그 결과를 한두 줄로 적어 둔다.
     setup: list[str] = field(default_factory=list)
+    # 입력 파일과 케이스 수. 규정 위반은 load_cases 가 멈추며 찍으므로 여기 오면 통과한 입력이다.
     input_shape: str = ""
-    contract_ok: int = 0
-    contract_mismatches: list = field(default_factory=list)
-    # 안 쓰는 필드에서 나온 어긋남. 옮겨 적을 값어치는 있지만 판정에는 영향이 없다.
-    contract_notes: list = field(default_factory=list)
     metrics: list[tuple[str, str]] = field(default_factory=list)
     runtime_sec: float = 0.0
     peak_gb: Optional[float] = None
@@ -188,15 +184,6 @@ class RunSummary:
             lines.append(f"{'setup     : ' if i == 0 else ' ' * 12}{line}")
         lines.append(f"input     : {self.input_shape}")
 
-        n_bad = len(self.contract_mismatches)
-        lines.append(f"contract  : {self.contract_ok} ok / "
-                     f"{n_bad} MISMATCH" if n_bad else
-                     f"contract  : {self.contract_ok} ok")
-        for m in self.contract_mismatches:
-            lines.append(f"  - {m.line()}"[:WIDTH])
-        # 판정에 영향이 없는 것은 기호를 달리한다. `-` 줄만 보면 되게 한다.
-        for m in self.contract_notes:
-            lines.append(f"  · {m.line()} (안 쓰는 필드)"[:WIDTH])
 
         for i, (name, value) in enumerate(self.metrics):
             label = "metrics   : " if i == 0 else " " * 12

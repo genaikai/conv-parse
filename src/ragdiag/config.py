@@ -38,9 +38,7 @@ SPEC: dict[str, tuple[type | tuple, bool]] = {
     # 갈아타기는 ragdiag 를 import 하기 전에 일어나야 한다 - activate 를 잊으면
     # pydantic import 에서 먼저 죽어서 그 뒤의 어떤 안내도 화면에 못 나온다.
     "paths.venv": (str, False),
-    "paths.conv_data": (str, False),
-    "paths.filter_data": (str, False),
-    "paths.turns": (str, False),
+    "paths.cases": (str, False),        # 케이스 JSONL (docs/input_spec.md). --cases 로 줘도 된다
     "paths.output_dir": (str, False),
     "paths.out": (str, False),
     "paths.cache": (str, False),
@@ -76,7 +74,6 @@ SPEC: dict[str, tuple[type | tuple, bool]] = {
 
     "run.workers": (int, False),
     "run.limit": (int, False),
-    "run.history_turns": (int, False),
     "run.straggler_factor": ((int, float), False),
     "run.straggler_min_sec": (int, False),
     "run.mode": (str, False),
@@ -84,12 +81,7 @@ SPEC: dict[str, tuple[type | tuple, bool]] = {
 
     "service_error.templates": (list, False),
 
-    # 라벨 표를 덮어쓸 문서 경로. 비우면 configs/ 의 taxonomy 문서로 돈다.
-    "labels.query": (str, False),
-    "labels.emotion": (str, False),
-
     "org.candidate_fields": (list, False),
-    "filter.any_values": (list, False),
 
     # v3 — 결정 백엔드(kev). url 이 비면 일반 LLM 에뮬레이션.
     "kev.url": ((str, list), False),     # 한 대면 문자열, 여러 대면 주소 목록 (돌아가며 보낸다)
@@ -114,6 +106,14 @@ SPEC: dict[str, tuple[type | tuple, bool]] = {
 # 막으면 코드를 못 고치는 쪽에서 실행이 시작도 못 하므로 받아는 둔다. 대신 아무것도
 # 바꾸지 않는다고 화면과 RUN SUMMARY 에 남긴다 - 적어 둔 값이 조용히 무시되는 것도 결함이다.
 RETIRED = {
+    # 입력 규정(docs/input_spec.md) — 로그 해석 · 필터는 이식받는 쪽으로 넘어갔다.
+    "paths.conv_data": "입력은 케이스 파일 하나다. paths.cases 나 --cases 로 준다",
+    "paths.filter_data": "필터는 이식받는 쪽이 건다. 케이스 파일의 케이스는 전부 판정한다",
+    "paths.turns": "판정할 턴은 케이스 파일에 이미 골라져 있다",
+    "run.history_turns": "앞 턴을 추정하지 않는다. history 는 입력에 적힌 그대로다",
+    "labels.query": "라벨 표는 필터용이었다. 필터는 이식받는 쪽이 건다",
+    "labels.emotion": "라벨 표는 필터용이었다. 필터는 이식받는 쪽이 건다",
+    "filter.any_values": "필터는 이식받는 쪽이 건다",
     # v4 (docs/design/decision_tree_v4.md) — 등급 · 청크별 충족도 · 단계별 모델이 없어졌다.
     "thresholds.kev_lean": "등급 1 이 없어졌다. 확신은 kev_confident, 불만 판정의 기울기 통과는 kev_pass_through 다",
     "thresholds.chunk_evidence": "청크마다 묻던 충족도가 없어졌다. 근거 판정은 kev_confident 로 읽는다",
@@ -142,7 +142,6 @@ CHOICES = {
 TO_SETTINGS = {
     "paths.cache": "CACHE_DIR",
     "run.workers": "DEFAULT_WORKERS",
-    "run.history_turns": "MAX_HISTORY_TURNS",
     "run.straggler_factor": "STRAGGLER_FACTOR",
     "run.straggler_min_sec": "STRAGGLER_MIN_SEC",
     "run.mode": "RUN_MODE",
@@ -151,7 +150,6 @@ TO_SETTINGS = {
     "llm.second_pass": "SECOND_PASS",
     "service_error.templates": "SERVICE_ERROR_TEMPLATES",
     "org.candidate_fields": "ORG_CANDIDATE_FIELDS",
-    "filter.any_values": "FILTER_ANY_VALUES",
     "kev.url": "KEV_URL",
     "kev.key": "KEV_KEY",
     "kev.model": "KEV_MODEL",
@@ -497,34 +495,6 @@ def load(path: Optional[str | Path]) -> Config:
     return Config(values=values, source=str(file), origins=origins)
 
 
-def _install_labels(config: "Config") -> list[str]:
-    """설정이 가리킨 문서를 읽어 라벨 표를 덮어쓴다. 비어 있으면 아무것도 안 한다.
-
-    경로가 틀렸으면 여기서 죽는다. 조용히 딴 표로 도는 것이 최악이다 -
-    필터가 에러 없이 0건을 돌려주고, 30분 뒤에 빈 결과를 보게 된다.
-    """
-    from ragdiag import labels as label_mod
-
-    tables = {}
-    for key, name in (("labels.query", "query"), ("labels.emotion", "emotion")):
-        path = config.get(key)
-        if not path:
-            continue
-        file = Path(path)
-        if not file.exists():
-            raise ConfigError(
-                f"{key}: 라벨 파일이 없습니다: {file}\n"
-                f"  운영 taxonomy 문서를 그 자리에 두세요 (형식: `A. 이름 -> 점수`).\n"
-                f"  이 파일은 저장소에 올라가지 않습니다.")
-        table = label_mod.load_markdown_table(file)
-        if not table:
-            raise ConfigError(
-                f"{key}: {file} 에서 라벨을 하나도 읽지 못했습니다.\n"
-                f"  한 줄이 `A. 이름 -> 점수` 형태여야 합니다.")
-        tables[name] = table
-    return label_mod.install(**tables)
-
-
 def apply(config: Config) -> list[str]:
     """설정을 settings 모듈에 반영한다. 바꾼 것들을 돌려준다.
 
@@ -532,7 +502,7 @@ def apply(config: Config) -> list[str]:
     실어 나르는 것이다. 설정은 실행 시작 시 한 번만 적용되고 그 뒤로 바뀌지
     않으므로 이쪽이 얕게 끝난다.
     """
-    changed = _install_labels(config)
+    changed: list[str] = []
     for key, name in TO_SETTINGS.items():
         if key not in config:
             continue

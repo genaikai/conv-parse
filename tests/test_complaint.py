@@ -37,7 +37,7 @@ def test_each_yes_exit(qid, bucket):
     t = _run({"complains": True, qid: True})
     assert t.verdict.bucket == bucket
     assert t.verdict.because == taxonomy.BECAUSE[f"불만 판정:{qid}:yes"]
-    assert t.verdict.sure and t.verdict.stopped_at == "불만 판정"
+    assert t.verdict.kev_sure and t.verdict.stopped_at == "불만 판정"
 
 
 def test_earlier_yes_wins_over_later_yes():
@@ -52,7 +52,7 @@ def test_all_no_leaves_the_turn_open_for_evidence():
 
 def test_unsure_stops_at_that_question():
     t = _run({"complains": True, "refusal": 0.55, "no_doc": True})
-    assert t.verdict.bucket == "review" and not t.verdict.sure
+    assert t.verdict.bucket == "review" and not t.verdict.kev_sure
     assert t.verdict.stopped_at == "불만 판정 · 정책·권한 거절이고 그걸 불평한다"
     assert t.steps[-1].answers["refusal"] == {"answer": "모름", "p": 0.55}
 

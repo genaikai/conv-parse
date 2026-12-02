@@ -145,7 +145,7 @@ def load(path: str) -> pd.DataFrame:
             "부서": axes.get("부서") or "-", "직급": axes.get("직급") or "-", "직무": axes.get("직무") or "-",
             "answered_by": axes.get("answered_by", ""), "ask_on": axes.get("ask_on", ""),
             "묶음": v.get("bucket", "오류" if t.get("error") else ""),
-            "확실": bool(v.get("sure", False)),
+            "확실": bool(v.get("kev_sure", False)),
             "멈춘곳": v.get("stopped_at", ""),
             "단계": (v.get("stopped_at", "") or "").split(" · ")[0],
             "이유": v.get("because", ""),

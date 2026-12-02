@@ -86,7 +86,7 @@ class StepResult:
 @dataclass
 class Verdict:
     bucket: str            # taxonomy.BUCKETS 의 id
-    sure: bool             # 검토면 False
+    kev_sure: bool             # 검토면 False
     stopped_at: str        # 단계 이름. 검토면 "단계 · 문항 문장"
     because: str           # taxonomy.BECAUSE 의 고정 문장 또는 because_review
     where: list[str] = field(default_factory=list)   # 근거 판정을 지난 턴만. 칸 이름(한국어)
@@ -99,7 +99,7 @@ class TurnResult:
     steps: list[StepResult] = field(default_factory=list)
     verdict: Optional[Verdict] = None
     flags: dict[str, Any] = field(default_factory=dict)
-    # 2차 판정 기록 — {step, qid, kev_p, llm}. 하나라도 있으면 이 턴은 sure=False 다.
+    # 2차 판정 기록 — {step, qid, kev_p, llm}. 하나라도 있으면 이 턴은 kev_sure=False 다.
     second: list[dict] = field(default_factory=list)
     # 함께 선 문항 — 불만 판정이 멈춘 문항 **뒤**에서 kev 가 확신 예라 한 문항의 문장들. 묶음이 아니다.
     # 정상 턴에도 채운다 (불평은 없었지만 답이 끊긴 턴이 보인다). ⑤·⑥ 에서 닫힌 턴은 정의상 빈다.
@@ -121,13 +121,13 @@ class TurnResult:
     def close(self, bucket: str, step: str, because: str,
               where: Optional[list[str]] = None) -> None:
         # 2차 판정을 거친 턴은 묶음을 받아도 확신이 아니다 — kev 가 모름이라 한 사실은 안 지워진다.
-        self.verdict = Verdict(bucket=bucket, sure=not self.second, stopped_at=step, because=because,
+        self.verdict = Verdict(bucket=bucket, kev_sure=not self.second, stopped_at=step, because=because,
                                where=list(where or []), second_pass=self.second_pass_text())
 
     def review(self, step: str, question_id: str, p: float) -> None:
         """모름 — 그 문항에서 멈추고 검토로 닫는다. 막힌 자리가 stopped_at 에 남는다."""
         text = questions.TEXT[question_id]
-        self.verdict = Verdict(bucket=taxonomy.REVIEW, sure=False,
+        self.verdict = Verdict(bucket=taxonomy.REVIEW, kev_sure=False,
                                stopped_at=taxonomy.stopped_at_review(step, text),
                                because=taxonomy.because_review(step, text, p), where=[],
                                second_pass=self.second_pass_text())

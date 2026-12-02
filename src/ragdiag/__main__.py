@@ -1,10 +1,10 @@
 #!/usr/bin/env python
-"""conv_eval 로그를 taxonomy case 로 분류한다.
+"""케이스 파일(docs/input_spec.md)의 케이스를 판정한다.
 
-  python <저장소>/src/run.py --conv-data <로그> --output-dir outputs --dry-run
-  python <저장소>/src/run.py --conv-data <로그> --filter-data <필터> --output-dir outputs
+  python <저장소>/src/run.py --cases <케이스.jsonl> --output-dir outputs --dry-run
+  python <저장소>/src/run.py --cases <케이스.jsonl> --output-dir outputs
 
-필터가 고른 턴만 세 층으로 분류한다:
+파일에 든 케이스를 전부 세 층으로 분류한다 (무엇을 볼지는 이식받는 쪽이 이미 골랐다):
 
   묻는다    LLM 에는 좁은 관측만 (읽기 · Step 1 관측 · Step 2 충족도 · Step 3 근거 활용)
   되돌린다  코드가 원문과 대조해 받쳐 주지 않는 주장을 지운다 (인용 · 요구 · 검증기 10종)
@@ -38,19 +38,14 @@ from ragdiag.backends import (
     JudgeError,
     backend_from_env,
 )
-from ragdiag import contracts, features, settings
+from ragdiag import features, settings
+from ragdiag.cases import chunk_metric, chunk_report, load_cases
 from ragdiag.config import ConfigError, apply_overrides
 from ragdiag.config import apply as apply_config
 from ragdiag.config import load as load_config
 from ragdiag.judge import Judge
-from ragdiag.pipeline import (
-    build_outcome,
-    load_and_select,
-    select_turns,
-    make_judge,
-)
+from ragdiag.pipeline import build_outcome, make_judge
 from ragdiag.results import TurnResult
-from ragdiag.survey import chunk_metric, chunk_report
 from ragdiag.output import build_output
 from ragdiag.summary import (
     Conditions,
@@ -65,16 +60,13 @@ from ragdiag.summary import (
 DEFAULT_OUTPUT_DIR = "output"
 
 
-def result_name(stamp: str, conv_data, filter_path=None, turns_path=None) -> str:
-    """결과 파일의 이름 — <시각>_<로그 이름>_<턴을 고른 것의 이름>.
+def result_name(stamp: str, cases_path) -> str:
+    """결과 파일의 이름 — <시각>_<입력 이름>. 입력이 없으면(합성 데이터 스모크) synthetic.
 
-    로그 이름과 필터 이름은 경로에서 확장자만 뗀 것이다. 로그가 없으면(합성 데이터
-    스모크) synthetic, 필터도 턴 목록도 없으면 all 이다. 요약 파일은 같은 이름에
-    _summary.txt 가 붙어 나란히 정렬된다.
+    요약 파일은 같은 이름에 _summary.txt 가 붙어 나란히 정렬된다.
     """
-    log = Path(conv_data).stem if conv_data else "synthetic"
-    scope = Path(filter_path or turns_path).stem if (filter_path or turns_path) else "all"
-    return f"{stamp}_{log}_{scope}"
+    log = Path(cases_path).stem if cases_path else "synthetic"
+    return f"{stamp}_{log}"
 
 # --config 를 안 줬을 때 찾아보는 자리. 실행 위치 기준이라 작업 폴더에서 돌리면
 # 작업 폴더의 configs/env.yaml 이 된다 - 설정은 언제나 거기 둔다.
@@ -331,13 +323,9 @@ def main(argv=None, backend=None) -> int:
                         "(목록 키는 여러 번 쓰면 쌓인다). 이름은 "
                         "configs/env.example.yaml 과 같다")
 
-    p.add_argument("--conv-data",
-                   help="conv_eval JSON 경로, 또는 records.jsonl (eval.jsonl 경로 — --turns 와 짝)")
-    p.add_argument("--turns", metavar="FILE",
-                   help="고른 턴 목록. conv-eval.json 이면 {chat_id, turn}, records.jsonl 이면 "
-                        "assemble.py select 가 낸 selected.jsonl. 주면 여기 필터를 걸지 않는다")
-    p.add_argument("--filter-data", "--filter", dest="filter_data",
-                   help="필터 JSON. 없으면 진단 가능한 후속 턴 전부")
+    p.add_argument("--cases", metavar="FILE",
+                   help="케이스 JSONL (docs/input_spec.md). 규정에서 어긋나면 줄 번호를 짚어 멈춘다. "
+                        "필터는 이식받는 쪽이 이미 걸었다 — 파일의 케이스 전부를 판정한다")
     p.add_argument("--output-dir", dest="output_dir",
                    help="산출물을 넣을 디렉터리 (기본 output). 없으면 만든다. 파일명에 끝난 시각이 붙는다")
     p.add_argument("--out", help="결과 파일 경로를 직접 지정. --output-dir 와 시각 스탬프를 무시한다")
@@ -364,15 +352,13 @@ def main(argv=None, backend=None) -> int:
 
     p.add_argument("--limit", type=int, help="앞에서 N건만 (비용 확인용)")
     p.add_argument("--workers", type=int, help="동시 실행 턴 수")
-    p.add_argument("--history-turns", type=int,
-                   help="Step 1 에 넘길 이전 질문 개수 상한. 0 이면 제한 없음")
     p.add_argument("--no-cache", action="store_true")
     p.add_argument("--no-text", action="store_true",
                    help="결과 파일에 질문 · 답변 · 근거 본문을 싣지 않는다 (전달본의 사례 절이 빈다)")
     p.add_argument("--no-progress", action="store_true",
                    help="LLM 단계의 진행 표시를 끈다 (기본은 stderr 에 한 줄)")
     p.add_argument("--dry-run", action="store_true",
-                   help="합성 데이터 스모크. 필터까지만 적용하고 LLM 을 부르지 않는다")
+                   help="입력을 읽고 검증만 한다. LLM 을 부르지 않는다. --cases 가 없으면 합성 데이터로")
     args = p.parse_args(argv)
 
     # 설정은 계산 전에 읽고 검증한다. 30분 뒤에 키 하나로 죽으면 사이클 하나를 버린다.
@@ -402,35 +388,19 @@ def main(argv=None, backend=None) -> int:
     if args.check_llm:
         return check_llm(args, config)
 
-    conv_data = args.conv_data or config.get("paths.conv_data")
+    cases_path = args.cases or config.get("paths.cases")
 
     # 데이터 없는 --dry-run 은 합성 데이터로 도는 스모크다. 여기서 실패하면
     # 환경 문제이지 데이터 문제가 아니다 - 그 둘을 갈라 보는 것이 목적이다.
     synthetic = False
-    if not conv_data and args.dry_run:
+    if not cases_path and args.dry_run:
         synthetic = True
-    elif not conv_data:
-        print("분석할 로그가 없습니다. --conv-data 로 경로를 주거나, "
+    elif not cases_path:
+        print("분석할 입력이 없습니다. --cases 로 케이스 파일(docs/input_spec.md)을 주거나, "
               "--dry-run 으로 합성 데이터 스모크를 먼저 돌려보세요.", file=sys.stderr)
         return 2
-    elif not Path(conv_data).exists():
-        print(f"로그 파일이 없습니다: {conv_data}", file=sys.stderr)
-        return 2
-
-    filter_path = args.filter_data or config.get("paths.filter_data")
-    turns_path = args.turns or config.get("paths.turns")
-    # records.jsonl (eval.jsonl 경로의 사내 lookup 출력) 은 selected.jsonl 과 짝이다.
-    # 필터는 ① select 에서 이미 걸었다 — 여기서는 안 받는다.
-    records_mode = bool(conv_data) and str(conv_data).endswith(".jsonl")
-    if records_mode and not turns_path:
-        print("records.jsonl 에는 --turns <selected.jsonl> 이 필요합니다. 턴 번호와 앞 턴 수가 "
-              "거기에만 있습니다 (docs/assemble.md).", file=sys.stderr)
-        return 2
-    if turns_path and filter_path:
-        # 둘 다 "어느 턴을 볼지"를 정한다. 같이 주면 어느 쪽이 이겼는지 안 보인다.
-        print("--turns 와 --filter-data 는 같이 쓸 수 없습니다. 둘 다 어느 턴을 "
-              "볼지 정하는 것이라, 같이 주면 무엇이 적용됐는지 알 수 없습니다.",
-              file=sys.stderr)
+    elif not Path(cases_path).exists():
+        print(f"입력 파일이 없습니다: {cases_path}", file=sys.stderr)
         return 2
 
     # --out(파일)이 --output-dir(디렉터리)보다 우선한다. 둘 다 없으면 현재 위치.
@@ -440,7 +410,7 @@ def main(argv=None, backend=None) -> int:
     # 파일들이 그 자리에 계속 쌓이는데, 이름만 보고 언제 · 어느 로그를 · 어떤 조건으로
     # 돌린 것인지 알 수 있어야 한다. 시각이 앞이라 이름순이 곧 시간순이다.
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_name = result_name(stamp, None if synthetic else conv_data, filter_path, turns_path)
+    run_name = result_name(stamp, None if synthetic else cases_path)
     if not out_path:
         out_path = str(Path(out_dir) / f"{run_name}.json")
     if out_dir:
@@ -449,7 +419,6 @@ def main(argv=None, backend=None) -> int:
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     workers = args.workers or config.get("run.workers")
     limit = args.limit or config.get("run.limit")
-    history = args.history_turns if args.history_turns is not None else None
 
     summary = RunSummary(version=version(),
                          args=" ".join(argv if argv is not None else sys.argv[1:]))
@@ -491,16 +460,9 @@ def main(argv=None, backend=None) -> int:
          and config.source == "(기본값)" else
          "자동 (작업 폴더)" if config.values else f"{DEFAULT_CONFIG} 이 없다"),
         (f"{len(changed)}개 값을 덮어씀" if changed else "덮어쓴 값 없음"))
-    conditions.add("로그", str(conv_data) if conv_data else "(합성 데이터)",
-                   origin(args.conv_data, "paths.conv_data", "--conv-data"))
-    if turns_path:
-        conditions.add("턴 목록", str(turns_path),
-                       origin(args.turns, "paths.turns", "--turns"),
-                       "운영 필터가 고른 것 — 여기 필터는 안 돈다")
-    else:
-        conditions.add("필터", str(filter_path) if filter_path else "(없음)",
-                       origin(args.filter_data, "paths.filter_data", "--filter-data"),
-                       "" if filter_path else "진단 가능한 후속 턴 전부")
+    conditions.add("입력", str(cases_path) if cases_path else "(합성 데이터)",
+                   origin(args.cases, "paths.cases", "--cases"),
+                   "필터는 이식받는 쪽 — 파일의 케이스 전부를 판정한다")
     conditions.add("출력", out_path,
                    origin(args.out or args.output_dir, "paths.output_dir", "--output-dir"))
     # 캐시·동시는 --dry-run 에서도 적용된다. 백엔드 뒤에 두면 그때 블록이 반쪽이 된다.
@@ -511,31 +473,11 @@ def main(argv=None, backend=None) -> int:
     conditions.add("동시", str(workers or settings.DEFAULT_WORKERS),
                    origin(args.workers, "run.workers", "--workers"))
 
-    # --- 계약 대조. 분류 전에 한다 -------------------------------------------
-    # 여기서 나온 줄들이 실행 환경에서 이쪽으로 돌아오는 포맷 정보의 전부다.
     if synthetic:
         from ragdiag.fixtures.synth import generate
 
-        payload = generate(n=3, seed=0)
         summary.notes.append("합성 데이터로 돌았다. 실데이터로 확인한 것이 아니다.")
-        conv_data = _write_temp(payload)
-    elif records_mode:
-        from ragdiag.assemble import AssembleError, read_jsonl, records_to_payload
-
-        try:
-            payload = records_to_payload(read_jsonl(conv_data), read_jsonl(turns_path))
-        except AssembleError as e:
-            # finish() 는 아래에서 정의된다. 조립 실패는 계약 대조 전이라 요약 없이 끝낸다 -
-            # 문장 자체가 사내에서 옮겨 적을 포맷 정보다.
-            print(str(e), file=sys.stderr)
-            return 2
-    else:
-        payload = json.loads(Path(conv_data).read_text(encoding="utf-8"))
-    summary.input_shape = contracts.shape(payload)
-    report = contracts.check_log(payload)
-    summary.contract_ok = report.n_ok
-    summary.contract_mismatches = report.mismatches
-    summary.contract_notes = report.notes
+        cases_path = _write_temp(generate(n=3, seed=0))
 
     def finish(status: str, code: int) -> int:
         summary.status = status
@@ -555,37 +497,24 @@ def main(argv=None, backend=None) -> int:
         return code
 
     try:
-        if records_mode:
-            from ragdiag.pipeline import select_records
-
-            selection = select_records(conv_data, turns_path,
-                                       history_turns=history, limit=limit)
-        elif turns_path:
-            selection = select_turns(conv_data, turns_path,
-                                     history_turns=history, limit=limit)
-        else:
-            selection = load_and_select(conv_data, filter_path,
-                                        history_turns=history, limit=limit)
-    except (OSError, ValueError, KeyError) as e:
-        summary.notes.append(f"로그를 읽지 못했다: {type(e).__name__}: {e}")
+        # 규정 검증이 입력 형식 대조를 겸한다 — 어긋나면 줄 번호 · 자리를 찍고 멈춘다.
+        selection = load_cases(cases_path)
+    except (OSError, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        summary.notes.append(f"입력을 읽지 못했다: {type(e).__name__}: {str(e).splitlines()[0]}")
         return finish("FAILED (입력)", 2)
+    if limit:
+        selection = selection.head(limit)
 
     print(selection.report, file=sys.stderr)
+    summary.input_shape = selection.report
     summary.metrics.append(("selected", f"{len(selection):,} turns"))
     # 풀 크기는 파싱 시점에 정해진다. 결과 파일을 가지고 나올 수 없으므로 요약에
     # 남긴다 - 상한을 걸지 말지가 이 숫자에 달려 있다.
     summary.metrics.append(("chunks", chunk_metric(selection.cases)))
 
     if not selection.cases:
-        # 첫 단계에서 다 빠졌으면 원인이 필터 조건이 아니라 로그 모양이다.
-        # 앞 턴이 곧 "비판받은 답변"이라, 고른 턴만 남기면 판정할 대상이 없다.
-        first = selection.steps[0] if selection.steps else None
-        if first is not None and first.remaining == 0 and first.dropped:
-            summary.notes.append(
-                f"후속 턴 {first.dropped}건에 직전 턴이 없다. 고른 턴만 남기지 말고 "
-                f"그 앞 턴도 함께 넘길 것 — 앞 턴이 판정 대상인 답변이다.")
-        else:
-            summary.notes.append("필터를 통과한 턴이 없다. 조건을 확인할 것.")
+        summary.notes.append("판정할 케이스가 없다.")
         return finish("NO DATA", 1)
 
     if args.dry_run:
@@ -597,10 +526,8 @@ def main(argv=None, backend=None) -> int:
         summary.setup = conditions.compact()
         print("\n" + chunk_report(selection.cases), file=sys.stderr)
         print(f"\n분류 대상 {len(selection)}턴 (LLM 호출 없음)", file=sys.stderr)
-        for sel, case in zip(selection.selected[:10], selection.cases[:10]):
-            print(f"  {case.case_id}  turn {case.turn}  "
-                  f"{sel.turn.eval_result} / {sel.turn.emotion_result}",
-                  file=sys.stderr)
+        for case in selection.cases[:10]:
+            print(f"  {case.case_id}  turn {case.turn}", file=sys.stderr)
         return finish("DRY RUN", 0)
 
     injected = backend is not None
@@ -650,8 +577,7 @@ def main(argv=None, backend=None) -> int:
     summary.setup = conditions.compact()
     # 결과 파일 머리. 언제 · 무엇을 · 어느 kev 로 돌렸나 — 파일만 들고 나와도 해석이 되게.
     run_info = {"started": datetime.now().isoformat(timespec="seconds"),
-                "conv_data": str(conv_data), "filter_data": str(filter_path) if filter_path else None,
-                "turns": str(turns_path) if turns_path else None,
+                "cases": str(cases_path),
                 "kev": models["decision"], "kev_kind": kind, "kev_servers": list(servers),
                 "threshold": settings.KEV_CONFIDENT, "pass_through": settings.KEV_PASS_THROUGH,
                 "second_pass": backend.model if (settings.SECOND_PASS and backend is not None) else "",
@@ -686,17 +612,18 @@ def main(argv=None, backend=None) -> int:
                   1 if outcome.n_failed else 0)
 
 
-def _write_temp(payload: dict) -> str:
-    """합성 데이터를 임시 파일로. 파서가 경로를 받게 되어 있어서다.
+def _write_temp(records: list[dict]) -> str:
+    """합성 케이스를 임시 JSONL 로. load_cases 가 경로를 받게 되어 있어서다.
 
     저장소에도 작업 폴더에도 남기지 않는다 - 가짜 데이터가 파일로 남으면
     운영 저장소로 흘러갈 길이 생긴다.
     """
     import tempfile
 
-    fd, path = tempfile.mkstemp(suffix=".json", prefix="ragdiag-smoke-")
+    fd, path = tempfile.mkstemp(suffix=".jsonl", prefix="ragdiag-smoke-")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     atexit.register(lambda: Path(path).unlink(missing_ok=True))
     return path
 

@@ -32,7 +32,7 @@ def test_close_and_review_set_the_verdict():
     t = TurnResult(case=_case())
     assert t.is_open
     t.review("불만 판정", "refusal", 0.55)
-    assert t.verdict.bucket == "review" and not t.verdict.sure
+    assert t.verdict.bucket == "review" and not t.verdict.kev_sure
     assert t.verdict.stopped_at == "불만 판정 · 정책·권한 거절이고 그걸 불평한다"
     assert "0.55" in t.verdict.because and t.verdict.where == []
     assert not t.is_open
@@ -41,7 +41,7 @@ def test_close_and_review_set_the_verdict():
 def test_close_records_bucket_step_and_where():
     t = TurnResult(case=_case())
     t.close("generation", "근거 판정", "이유", where=["이번 턴 검색 청크"])
-    assert (t.verdict.bucket, t.verdict.sure, t.verdict.stopped_at) == ("generation", True, "근거 판정")
+    assert (t.verdict.bucket, t.verdict.kev_sure, t.verdict.stopped_at) == ("generation", True, "근거 판정")
     assert t.verdict.where == ["이번 턴 검색 청크"]
 
 

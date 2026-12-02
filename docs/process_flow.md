@@ -1,6 +1,6 @@
 # 처리 흐름 — 무엇을 쓰고 무엇을 일부러 안 쓰는가
 
-`conv-data`(대화 로그)와 `filter-data`(필터)가 들어와 묶음이 붙기까지의 경로. 단계마다
+케이스 파일([input_spec.md](input_spec.md))이 들어와 묶음이 붙기까지의 경로. 단계마다
 **목적 · 입력 · 출력**으로 적었다. 설계는 [design/decision_tree_v4.md](design/decision_tree_v4.md),
 묶음 · 문항 표는 [taxonomy.md](taxonomy.md).
 
@@ -9,10 +9,7 @@
 인상을 판정하게 된다.** 그래서 단계마다 입력을 잘라낸다.
 
 ```bash
-python <저장소>/src/run.py \
-    --conv-data   data/conv_eval.json \
-    --filter-data data/filter.json \
-    --output-dir  outputs
+python <저장소>/src/run.py --cases data/cases.jsonl --output-dir outputs
 ```
 
 ---
@@ -26,18 +23,17 @@ python <저장소>/src/run.py \
 찍힌다). 문장을 만드는 자리는 없다.
 
 ```
-conv-data ─┐
-           ├─▶ ① 파싱·짝짓기 ─▶ ② 필터 ─▶ Case
-filter-data┘                                │
+(이식받는 쪽: 로그 → 필터 → 케이스 파일)
+cases.jsonl ─▶ ① 입력 검증 ─▶ Case          │
                                             ├─▶ 플래그 열         코드     앞 턴 누락 · history 재구성 · 질문에 개인정보 · 기울기 통과. 멈추지 않는다
                                             ├─▶ ③ 코드 확정       코드     자원 부족 문구 · 빈 답변 · 붕괴 ─▶ 시스템 ─▶ 끝
                                             ├─▶ ④ 불만 판정       kev 1   9문항 · 순서로 읽음 ─▶ 정상 · 시스템 · 생성 · 사용자 ─▶ 끝
                                             ├─▶ ⑤ 근거 판정       kev 1   5문항 · 전체가 정함 ─▶ 생성 · 근거 ─▶ 끝 / 일부면 ⑥
                                             └─▶ ⑥ 불만 부분 근거  kev 1   1문항 ─▶ 생성 · 근거
-                                            어디서든 모름 ─▶ 2차 판정 (LLM) 그 문항 하나 ─▶ 답이면 이어 감 (sure=false) / 모름이면 검토
+                                            어디서든 모름 ─▶ 2차 판정 (LLM) 그 문항 하나 ─▶ 답이면 이어 감 (kev_sure=false) / 모름이면 검토
                                                      │
-                  output/<시각>_<로그>_<필터>.json ◀──┤   turns[] — verdict · steps · flags · axes · text
-                  output/<시각>_<로그>_<필터>_summary.txt ◀┘
+                  output/<시각>_<입력>.json ◀──┤   turns[] — verdict · steps · flags · axes · labels · text
+                  output/<시각>_<입력>_summary.txt ◀┘
                            │
                            └─▶ src/handover.py ─▶ …_handover.json   실무 전달본
 ```
@@ -60,7 +56,7 @@ filter-data┘                                │
 2. 단계마다 입력을 뺀다 — ④ 는 문서를, ⑤ 는 답변과 불만을 안 본다.
 3. 모름은 그 자리에서 **검토**로 닫는다. 결과 한 줄이 "어느 단계 어느 문항에서 멈췄고 뭐라 답했나" 다.
    검토 앞에 **2차 판정 (LLM)** 이 한 번 선다 — 그 문항 하나를 일반 LLM 에 이유와 함께 다시 묻고, 답하면
-   그 답으로 이어 돌리되 `sure=false` 다 (`second.py`, 설계 "모름 줄이기").
+   그 답으로 이어 돌리되 `kev_sure=false` 다 (`second.py`, 설계 "모름 줄이기").
 
 ---
 
@@ -79,140 +75,74 @@ filter-data┘                                │
 버려진다. 재실행하면 성공한 호출은 캐시에서 나오고 그 턴만 다시 묻는다. 두 방식의 판정 결과는
 같다 — `tests/test_run_mode.py` 가 열한 경로 전부로 확인한다.
 
-## ① 파싱과 짝짓기
+## ① 입력 검증 — 케이스 파일 → Case
 
-**목적** — 시간순 로그에서 "불만이 표현된 턴"을 찾아, **그 불만이 겨냥한 답변과 그 답변이 볼 수 있었던 것 전부**를 짝지어 `Case` 를 만든다.
+**목적** — 이식받는 쪽이 만든 케이스 파일을 규정([input_spec.md](input_spec.md))대로 검증하고
+`Case` 로 옮긴다. 추정하지 않는다 — 이어 붙이기뿐이다 (`cases.py`).
 
-**입력** — `conv_eval` JSON (users → conversations → turns), 또는 **eval.jsonl 경로**의
-`records.jsonl` + `selected.jsonl` (`assemble.records_to_payload` 가 같은 중첩 모양으로 접은 뒤는
-동일하다 — [assemble.md](assemble.md)). 턴 레코드 하나에 **네 층**이 있다.
-
-| 층 | 필드 | 무엇인가 | 짝짓기에서 가는 곳 |
-|---|---|---|---|
-| 질문 · 답변 | `user_question` `llm_response` | 이 턴의 질문과 답 | `pre_queries[-1]` · `llm_ans_on_last_q` |
-| 이 턴이 가져온 것 | `retrieved_data` `tool_output` `tool_calls` | 이 질문으로 검색된 청크와 도구 결과, 그리고 무엇을 어떻게 불렀나. **청크와 결과는 답변 생성에 들어간다** | `rag_chunks` 앞부분 · `n_fetched` · `tool_calls` · `tool_outputs` |
-| 이 턴을 답할 때 들고 있던 과거 | `history_input` (`history_chat` `retrieved_data` `tool_output` `memory`) | 서비스가 **모델에 실제로 넣은** ~N-1 턴의 입력. 직전 턴까지라 이 턴 것은 없다 | `pre_queries` 앞부분 · `history_messages` · `rag_chunks` 뒷부분 · `memory` · `history_turn_count` |
-| 요약 맥락 | `memory` | 서비스가 들고 있던 **사용자에 대한 정보**. 모델은 답할 때 이것을 참고해야 한다 | `memory` |
-
-그 밖에 `carried_turn_nos`(끌고 간 앞 턴 **번호**) · `prev_question` 은 `history_input` 이 없는 옛 로그에서만 쓰는 폴백이다.
-
-**출력** — 턴마다 `Case` 하나. 짝을 한 칸이라도 틀리면 그 뒤가 전부 무의미해진다.
+**입력** — 케이스 JSONL. 한 줄 = **비판받은 답변 턴 N** + **불만 턴 N+1 의 질문**. 로그에서 턴을
+짝짓고(N ↔ N+1), 앞 맥락을 모으고, 무엇을 볼지 고르는 일(필터)은 **전부 이식받는 쪽이 이미 했다.**
 
 ```
-turn 3   Q: 연차 이월 예외 조건이 뭔가요?
-         A: 연차는 사규에 따라 운영됩니다.            ← 비판받은 답변
-         retrieved · tool_output: [청크1, 청크2]      ← 그 답변에 주어졌던 문서
-         history_input: {history_chat, retrieved, …}  ← 그 답변이 들고 있던 과거
-turn 4   Q: 예외 조건을 물었는데요.                    ← 불만 (이 턴이 분석 대상)
-         A: ...
-         retrieved: [청크3]                           ← 이건 쓰지 않는다
+answer_turn   Q: 연차 이월 예외 조건이 뭔가요?
+              A: 연차는 사규에 따라 운영됩니다.        ← 비판받은 답변
+              retrieved · tools: [청크1, 결과1]        ← 그 답변에 주어졌던 문서 · 도구 결과
+history       messages · retrieved · tools · memory   ← 그 답변이 들고 있던 과거 (~N-1)
+followup      Q: 예외 조건을 물었는데요.               ← 불만
 ```
 
-turn 4 가 지목되면 판정 대상은 **turn 3 의 답변과 turn 3 이 볼 수 있었던 것**이다.
-turn 4 의 `retrieved_data` 를 쓰면 "불만에 대한 재검색 결과"를 보게 되어 완전히 다른 것을 잰다.
+불만 턴 N+1 이 새로 검색한 문서는 케이스에 없다. "불만에 대한 재검색 결과"를 보면 완전히 다른 것을 잰다.
 
-직전 턴은 "번호가 작은 것 중 가장 큰 것"이다(`prior[-1]`). 첫 턴을 지목하면 짝이 없어 `Case` 가 안 만들어지고 조용히 빠진다.
+**출력** — 줄마다 `Case` 하나. 한 줄이라도 규정에서 어긋나면 줄 번호와 자리를 찍고 **아무것도
+판정하지 않는다** — 틀린 짝으로 판정하면 결과가 조용히 틀린다.
 
 | Case 필드 | 어디서 | 누가 읽나 |
 |---|---|---|
-| `pre_queries` | 아래 세 갈래. **마지막 항목은 언제나 turn 3 의 질문** | ④ ⑤ ⑥ 의 `question` · 플래그(질문에 개인정보) |
-| `history_messages` · `history_reconstructed` | `history_chat` 의 user · assistant 를 원래 순서대로. 비었고 앞 턴이 있으면 최근 3턴 재구성 (`conv.reconstruct_history`) | ④ 의 `history` · 플래그(재구성 턴 수) |
-| `llm_ans_on_last_q` | **turn 3** 의 `llm_response` | 전부 |
-| `current_query` | turn 4 의 `user_question` | ④ ⑥ 의 `followup` |
-| `rag_chunks` | **turn 3** 이 볼 수 있었던 문서 · 도구 결과 전부 (아래 청크 풀) | ⑤ ⑥ 의 근거 네 칸 (`chunk_sources` 로 가른다) |
-| `chunk_sources` | 청크마다 출처 — `retrieved` · `tool:<이름>` · `history_retrieved` · `history_tool:<이름>` | 근거 네 칸 가르기 (`Case.retrieved_chunks` · `tool_chunks` · `history_chunks`) |
-| `n_fetched` | **turn 3 이 이번에** 가져온 청크 수 (`retrieved_data` + `tool_output`) | dry-run 의 풀 크기 지표 |
-| `tool_calls` | 이 턴 + `history_input` 의 도구 호출 `[{turn_no, order, name, arguments}]` | 아직 판정에 안 쓴다 (2단계 태그 재료) |
-| `tool_outputs` | 이 턴 + `history_input` 의 도구 결과 본문 (풀에도 들어 있다) | 아직 판정에 안 쓴다 |
-| `memory` | turn 3 의 `memory` + `history_input.memory` | ⑤ ⑥ 의 메모리 칸 |
-| `prior_turn_nos` · `history_present` · `history_turn_count` | 대화의 앞 턴 번호 · `history_input` 이 있었나 · 그 안의 user 메시지 수 | 플래그(앞 턴 누락) |
+| `pre_queries` | `history.messages` 의 user + `answer_turn.question` (마지막) | ④ ⑤ ⑥ 의 `question` · 플래그(질문에 개인정보) |
+| `history_messages` | `history.messages` 그대로 | ④ 의 `history` |
+| `llm_ans_on_last_q` | `answer_turn.answer` | 전부 |
+| `current_query` | `followup.question` | ④ ⑥ 의 `followup` |
+| `rag_chunks` · `chunk_sources` | 아래 청크 풀 · 청크마다 출처 | ⑤ ⑥ 의 근거 네 칸 |
+| `n_fetched` | 이 턴의 청크 수 (`retrieved` + `tools[].outputs`) | dry-run 의 풀 크기 지표 |
+| `tool_calls` · `tool_outputs` | 이 턴 + history 의 도구 호출 · 결과 | 아직 판정에 안 쓴다 |
+| `memory` | `answer_turn.memory` + `history.memory` | ⑤ ⑥ 의 메모리 칸 |
+| `history_present` · `history_turn_count` · `prior_turn_nos` | `history` 가 null 이 아닌가 · user 메시지 수 · `prior_turn_count` | 플래그(앞 턴 누락) |
+| `answer_model` · `labels` · 조직 · 라우팅 | 그대로 | 결과 `axes` · `labels` (판정은 안 읽는다) |
 
-**`pre_queries` 는 세 갈래이고 위가 이긴다.** 위로 갈수록 추정이 아니라 사실이다.
-
-| | 출처 | 성격 | 상한 |
-|---|---|---|---|
-| 1 | `history_input.history_chat` 의 `role == "user"` | 모델에 실제로 들어간 질문 | 없음 |
-| 2 | `prev_question` | 서비스가 적어 준 앞 질문 | 없음 |
-| 3 | 턴 순서 재구성 (`carried_turn_nos` 가 있으면 그 번호만, 없으면 최근 `run.history_turns` 개) | 우리 추정 — 옛 로그 · 골든셋 | 3 |
-
-1·2 에 상한을 안 거는 이유: 상한은 **추정**이 넓게 틀리는 걸 막는 장치다. 사실을 자르면 못 본 턴 대신 **본 턴**을 지우게 된다. 3 을 3개로 자르는 이유: 대명사 해소에 필요한 건 보통 직전 2~3턴이고, 더 오래된 질문을 추정으로 넣으면 노이즈라 판정자가 엉뚱한 주제로 끌려간다.
-
-추정이 실제보다 **넓으면** 챗봇이 못 본 턴에서 "앞에서 한 요구" 를 찾아 사용자 묶음(새 요구)을 놓치고, **좁으면** 했던 요구를 새 요구로 읽는다. 어느 쪽이든 조용히 틀린다 — `history_input` 이 있는 로그에서는 앞 턴 누락 플래그가 누락을 세운다.
-
-**청크 풀(`rag_chunks`)은 한 레코드 안의 네 자리를 더한 것이다.** 순서가 곧 중요도이고, 자리마다 출처가 `chunk_sources` 에 남는다.
+**청크 풀(`rag_chunks`)은 네 자리를 더한 것이다.** 순서가 곧 중요도다 — 이 턴 것이 먼저.
 
 ```
-[turn 3 retrieved_data] + [turn 3 tool_output]                      ← 이 턴 것 (own). n_fetched 는 이 길이
-  + [history_input.retrieved_data] + [history_input.tool_output.outputs]   ← 과거 것 (carried)
+[answer_turn.retrieved] + [answer_turn.tools[].outputs]        ← 이 턴 것. n_fetched 는 이 길이
+  + [history.retrieved] + [history.tools[].outputs]            ← 과거 것
 ```
 
-- `tool_output` 을 문서와 같은 층에 두는 이유: 빼면 도구 결과를 제대로 쓴 답변이 "근거 없음" 으로 센다 — 도구 결과도 근거다.
-- `tool_calls` 는 청크가 아니라 **별도 필드**다. 무엇을 물었는지는 근거 판정 대상이 아니다. 1단계에서는 판정에 안 쓰고 2단계 태그(도구 안 부름 · 인자 불일치)의 재료다.
-- 청크 본문에 `turn_no` 같은 머리말을 붙이지 않는다. `quoted_spans` 와 인용 대조는 글자 그대로 연속 일치로 보므로, 로그에 없던 문자열이 생기면 대조가 깨진다.
-- `history_input` 이 없는 옛 로그만 과거 턴 레코드를 돌아 `tool_output` 을 더한다. 둘 다 타면 같은 청크가 두 번 들어간다.
-- 상한이 없다. 풀이 실데이터에서 실제로 커지는지를 결과 파일의 `chunk_data` 길이로 먼저 본다.
+- 도구 결과도 근거다. 빼면 도구 결과를 제대로 쓴 답변이 "근거 없음" 으로 센다.
+- `calls` 는 청크가 아니다. 엔트리의 호출 이름이 하나면 출처에 `tool:<이름>` 으로만 남는다.
+- 청크 본문에 머리말을 붙이지 않는다. 로그에 없던 문자열이 생기면 대조가 깨진다.
+- 과거 턴의 문서가 풀에 들어오면 근거 묶음이 생성 묶음으로 옮겨 갈 수 있다. 그래서 ⑤ 는
+  "앞 턴 근거" 를 따로 칸으로 두고, 답이 거기에만 있었으면 `where` 가 그렇게 남는다.
 
-> 입력은 **완결된 형태로 들어온다고 가정한다** — `history_input` 에 과거 청크가 이미 구분되어 있고,
-> 풀은 그 자리 넷을 더하는 것뿐이다. 사내 파서로 갈아끼우는 훅은 두지 않는다 (v0.87 에서 뺐다).
+**`memory` 는 ④ 불만 판정에 넣지 않는다.** 다른 LLM 이 쓴 해석이라 넘기면 판정이 그쪽으로
+끌려간다. ⑤ 근거 판정의 한 칸(메모리)으로만 들어간다.
 
-과거 턴의 문서가 풀에 들어오면 **근거 묶음이 생성 묶음으로 옮겨 간다.** 고칠 곳이 문서팀에서 생성 쪽으로 바뀐다. 그래서 ⑤ 는 "앞 턴 근거" 를 따로 칸으로 두고, 답이 거기에만 있었으면 `where` 가 그렇게 남는다.
+**`history` 가 null 이면** "이 시스템은 앞 맥락을 기록하지 않는다" 로 읽는다 — 앞 턴 누락 플래그를
+판정하지 않고, ④ 의 history 는 빈다. 앞 턴을 추정해 채우지 않는다 (예전의 턴 순서 재구성은 없어졌다).
 
-**`memory` 는 ④ 불만 판정에 넣지 않는다.** 서비스가 들고 있던 **사용자에 대한 정보**이고, 다른 LLM 이 쓴 해석이라 넘기면 판정이 그쪽으로 끌려간다. 대신 ⑤ 근거 판정의 한 칸(메모리)으로 들어간다 — 답이 거기에만 있었으면 생성 묶음에 `where = 메모리` 로 남는다.
+### 판정에 넘기지 않는 것
 
-### 여기서 버리는 것
-
-| 필드 | 왜 안 쓰나 |
+| 필드 | 왜 |
 |---|---|
 | `event_time` | 지연 판정에 쓸 수 없다. 턴 시각 차이에는 사용자가 생각한 시간이 섞여 있다 |
-| `trace_matched` | "2턴 이상"은 실제 턴 수로 판정한다. 선언값과 실제가 어긋난 로그를 본 적이 있다 |
-| `ask_on` `answered_by` `route_intent` `fallback` | 실패의 원인이 아니라 실패가 일어난 자리다. 집계 축이지 판정 입력이 아니다 |
-| `llm_eval_*` `llm_emotion_*` | ②에서만 쓰고 판정에는 넘기지 않는다 (아래) |
+| `answered_by` `ask_on` `fallback` `answer_model` | 실패의 원인이 아니라 실패가 일어난 자리다. 집계 축이다 |
+| `labels` (다섯 축) | 이미 다른 시스템이 내린 판정이다. 넘기면 kev 가 그 라벨에 맞춰 답을 고른다 — 독립적인 두 번째 의견이어야 할 것이 첫 번째 의견의 확인 도장이 된다. 결과에 그대로 싣기만 한다 |
 
 ---
 
-## ② 필터
+## 필터 — 이식받는 쪽
 
-**목적** — **무엇을 볼지 고르기만 한다.** 판정이 아니다.
-
-**입력** — `filter-data` JSON + ①의 후보 턴들
-
-| 필터가 보는 것 | 로그 필드 |
-|---|---|
-| 직급 · 부서 · 직무 | `job_grade` `db_dept_name` `db_job_name` |
-| 턴 구간 | `turn` |
-| 기간 | `event_time` |
-| 대화 유형 점수 · 라벨 | `llm_eval_result` `llm_eval_score` `llm_eval_alternatives` |
-| 감정 점수 · 라벨 | `llm_emotion_result` `llm_emotion_score` `llm_emotion_alternatives` |
-
-**출력** — 선별된 턴 + **단계별 탈락 기록**
-
-```
-진단 가능 후속 턴 (2턴 이상 대화)   73
-직급(role)                          58   (-15)
-부서                                42   (-16)
-턴 구간                             42
-eval_score (0.0, 50.0)              37   (-5)
-emotion_score (0.0, 30.0)           37
-```
-
-몇 건이 어디서 빠졌는지 전부 찍는다. 조용히 줄어들면 "이 조건에는 원래 없다"와
-"필터가 잘못 걸렸다"를 구분할 수 없다.
-
-첫 줄의 **후속 턴** 은 `turn ≥ 2` 이고 같은 대화에 `turn − 1` 이 있는 턴이다 (2026-10-27 까지는
-`llm_eval_result` 가 있나로 봤다 — eval 이 비어 오는 eval.jsonl 이 생겨 턴 번호로 바꿨다).
-eval.jsonl 경로에서는 이 필터가 `assemble.py select` 안에서 **같은 코드로** 돌고, `llm_eval_*` 가
-비어 오므로 eval 조건이 있으면 걸지 않고 예외로 멈춘다. `--turns` 로 들어온 뒤에는 다시 안 건다.
-
-### 필터가 쓴 값을 판정에 넘기지 않는 이유
-
-`llm_eval_result`(질의 유형 라벨)와 `llm_emotion_result`(감정 라벨)는
-**이미 다른 시스템이 내린 판정**이다. 이걸 ④에 넘기면 kev 가 그 라벨에 맞춰
-답을 고른다 — 독립적인 두 번째 의견이어야 할 것이 첫 번째 의견의 확인 도장이 된다.
-
-필터는 "어떤 턴을 볼까"만 정하고, "그 턴에 무슨 일이 있었나"는 처음부터 다시 본다.
-
-> 실행 환경에는 필터가 이미 구현돼 있다. 이 저장소의 `filters.py` 는 여기서 검증할 때만
-> 쓴다. 경계는 `Case` 이고, `Case` 를 만들어 넣을 수만 있으면 ③부터는 그대로 돈다.
+무엇을 볼지 고르는 일은 이 저장소에서 하지 않는다. 케이스 파일에 든 케이스는 전부 판정한다.
+필터가 너무 넓으면 **정상** 묶음이 늘어난다 — 실행 요약의 `filter FP` 줄(정상 턴 건수)이 그쪽으로
+돌아가는 피드백이다.
 
 ---
 
@@ -223,7 +153,7 @@ eval.jsonl 경로에서는 이 필터가 `assemble.py select` 안에서 **같은
 | 플래그 | 어떻게 | 왜 라벨이 아닌가 |
 |---|---|---|
 | 앞 턴 누락 | 대화의 앞 턴 수 ↔ `history_chat` 의 user 메시지 수 (`prior_turn_nos` · `history_turn_count`). `history_input` 자체가 없는 옛 로그는 "판정 안 함" | 모델이 못 본 것인지 로그가 떨어뜨린 것인지 못 가른다 |
-| history 재구성 턴 수 | `history_chat` 이 비어 턴 순서로 되살린 턴 수 (`Case.history_reconstructed`) | 추정이라는 표시 |
+| history 재구성 턴 수 | 언제나 0 — 입력 규정으로 바뀌며 재구성이 없어졌다. 플래그를 지울지는 판정 쪽 결정 대기 | (남은 칸) |
 | 질문에 개인정보 | `pre_queries[-1]` 의 개인정보 패턴. 종류 · 건수만, 값은 안 남긴다 | 답변의 성패와 독립인 사건 |
 | 불만 판정 기울기 통과 | ④ 가 확신 없이 기울기만으로 아니오로 넘긴 문항 수 (④ 불만 판정이 채운다) | 판정이 아니라 "이 묶음에 시스템 · 사용자 성격이 섞였을 수 있다" 는 표시 |
 | 입력 축약 | kev 가 ④ 요청에 500(OOM) · 422(한도 초과) 를 내서 history · question · answer 를 칸별 상한으로 줄여 다시 물은 턴. `[{field, method, before, after}]` ([docs/abbrev.md](abbrev.md)) | 판정은 줄인 입력 위에서 났다는 표시. 실패가 없으면 늘 빈 목록 |
@@ -327,7 +257,7 @@ eval.jsonl 경로에서는 이 필터가 `assemble.py select` 안에서 **같은
 ```json
 {
   "chat_id": "c-0192", "turn": 4, "event_time": "…", "target_turn": 3, "target_event_time": "…",
-  "verdict": { "bucket": "생성", "sure": true, "stopped_at": "근거 판정",
+  "verdict": { "bucket": "생성", "kev_sure": true, "stopped_at": "근거 판정",
                "because": "근거에 답이 전부 있었는데 답변이 살리지 못했다", "where": ["이번 턴 검색 청크"],
                "second_pass": "", "also": [] },
   "steps":  [ { "step": "코드 확정", "rules": { "자원 부족 문구": "아니오", "빈 답변": "아니오", "붕괴": "아니오" } },
@@ -335,7 +265,9 @@ eval.jsonl 경로에서는 이 필터가 `assemble.py select` 안에서 **같은
               { "step": "근거 판정", "answers": { "이번 턴 검색 청크에 답이 있다": { "answer": "예", "p": 0.95 },
                                                  "이번 턴 도구 결과에 답이 있다": "비어 있어 묻지 않음", "…": "…" } } ],
   "flags":  { "앞 턴 누락": false, "history 재구성 턴 수": 0, "질문에 개인정보": false },
-  "axes":   { "부서": "…", "직급": "…", "직무": "…", "answered_by": "rag", "ask_on": "web", "fallback": "" },
+  "axes":   { "부서": "…", "직급": "…", "직무": "…", "answer_model": "…", "answered_by": "rag", "ask_on": "web", "fallback": "" },
+  "labels": { "failure_answer_keywords": […], "query_category_domain": {…}, "query_category_request": {…},
+              "context_category": "…", "emotion": {…} },
   "text":   { "question": "…", "answer": "…", "followup": "…", "history": [], "이번 턴 검색 청크": ["…"], "…": [] }
 }
 ```
@@ -343,13 +275,14 @@ eval.jsonl 경로에서는 이 필터가 `assemble.py select` 안에서 **같은
 - `verdict` 일곱 키 고정. `because` 는 멈춘 자리마다 **고정 문장**(`taxonomy.BECAUSE`)이라 같은
   결론은 늘 같은 문장이다. 검토면 `stopped_at` 이 `"불만 판정 · <문항 문장>"` 이고 `because` 에
   확률이 붙는다. `second_pass` 는 2차 판정이 있었을 때만 `"<단계> · <문항> — kev p 0.62, LLM 아니오"`,
-  그 턴은 묶음을 받아도 `sure` 가 false 다. `also` 는 **함께 선 문항** — 불만 판정이 멈춘 문항 **뒤**에서
+  그 턴은 묶음을 받아도 `kev_sure` 가 false 다. `also` 는 **함께 선 문항** — 불만 판정이 멈춘 문항 **뒤**에서
   kev 가 확신 예(P ≥ 0.9)라 한 문항의 문장들. 묶음이 아니라 곁 정보라 건수에 더하지 않는다. 정상 턴에도
   채운다 (불평은 없었지만 답이 끊긴 턴이 보인다). ⑤·⑥ 에서 닫힌 턴은 2~9 가 전부 아니오라 정의상 빈다.
 - `steps` 는 돈 단계만, 순서대로. 문항 문장이 키다 (`questions.TEXT`). `p` 는 **보인 답의
   확신**이고 ("아니오 0.95" = 확신 있는 아니오), 모름일 때만 P(예) 그대로다. `아니오 (기울기)` 는
   확신 없이 넘긴 답. `2차 판정 (LLM)` 단계는 `{ kev_p, answer, 이유 }` 로 멈춘 단계 뒤에 선다.
 - 식별자는 둘 — `turn` · `event_time` 은 불만 턴(N+1), `target_*` 는 답변 턴(N).
+- `labels` 는 입력의 다섯 축(`answer_turn.labels`, [input_spec.md](input_spec.md))을 **블록 그대로** 싣는다. 판정은 읽지 않는다. 축마다 없으면 `null`, 블록이 없는 입력(옛 경로)이면 `labels` 자체가 `null`.
 - `text` 는 `--no-text` 로 뺀다. 전달본 · 대시보드가 결과 파일만 읽어 사례를 만들므로 기본은 싣는다.
 - 판정이 실패한 턴은 식별자 다섯과 `error` 만 (`[단계] 예외` · `[단계] 낙오`).
 

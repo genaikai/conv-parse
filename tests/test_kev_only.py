@@ -18,12 +18,13 @@ def test_kev_only_run_spreads_requests_and_skips_the_second_pass(tmp_path, monke
     from ragdiag.__main__ import main
 
     _unset_llm(monkeypatch)
-    log = tmp_path / "conv.json"
-    log.write_text(json.dumps(generate(n=3, seed=1), ensure_ascii=False), encoding="utf-8")
+    log = tmp_path / "cases.jsonl"
+    log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in generate(n=4, seed=1)),
+                   encoding="utf-8")
     with _KevServer() as a, _KevServer() as b:
         cfg = tmp_path / "env.yaml"
         cfg.write_text(f"kev:\n  url:\n    - {a.url}\n    - {b.url}\n", encoding="utf-8")
-        code = main(["--conv-data", str(log), "--config", str(cfg), "--limit", "4", "--no-cache",
+        code = main(["--cases", str(log), "--config", str(cfg), "--limit", "4", "--no-cache",
                      "--no-progress", "--output-dir", str(tmp_path / "out")])
         assert code == 0
         assert a.received and b.received, "두 대가 다 요청을 받아야 한다"

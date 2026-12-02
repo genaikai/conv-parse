@@ -61,7 +61,7 @@ def test_prompt_carries_the_state_the_question_and_the_kev_p():
 def test_llm_yes_closes_the_turn_but_not_as_sure():
     llm = ScriptedLLM({"refusal": "예"})
     t = _run({"complains": True, "refusal": 0.7}, llm, complaint)
-    assert t.verdict.bucket == "system" and t.verdict.sure is False
+    assert t.verdict.bucket == "system" and t.verdict.kev_sure is False
     assert t.verdict.because == taxonomy.BECAUSE["불만 판정:refusal:yes"]
     assert t.verdict.stopped_at == "불만 판정"
     assert t.verdict.second_pass == "불만 판정 · 정책·권한 거절이고 그걸 불평한다 — kev p 0.70, LLM 예"
@@ -73,7 +73,7 @@ def test_llm_yes_closes_the_turn_but_not_as_sure():
 def test_llm_no_continues_the_tree():
     llm = ScriptedLLM({"new_demand": "아니오"})
     t = _run({"complains": True, "new_demand": 0.62, "no_doc": True}, llm, complaint)
-    assert t.verdict.bucket == "generation" and t.verdict.sure is False
+    assert t.verdict.bucket == "generation" and t.verdict.kev_sure is False
     assert t.verdict.because == taxonomy.BECAUSE["불만 판정:no_doc:yes"]
     assert "LLM 아니오" in t.verdict.second_pass
 
@@ -87,7 +87,7 @@ def test_llm_no_can_leave_the_turn_open_for_evidence():
 def test_llm_unsure_is_review_with_the_record():
     llm = ScriptedLLM({})
     t = _run({"complains": True, "refusal": 0.7}, llm, complaint)
-    assert t.verdict.bucket == "review" and t.verdict.sure is False
+    assert t.verdict.bucket == "review" and t.verdict.kev_sure is False
     assert t.verdict.stopped_at == "불만 판정 · 정책·권한 거절이고 그걸 불평한다"
     assert t.verdict.second_pass.endswith("LLM 모름")
     assert t.steps[-1].answers["refusal"]["answer"] == "모름"
@@ -118,7 +118,7 @@ def test_evidence_choice_is_asked_with_the_options():
     llm = ScriptedLLM({"any": "none"})
     t = _run({"complains": True, "in_retrieved": False,
               "any": {"all": 0.5, "partial": 0.45, "none": 0.05}}, llm, complaint, evidence)
-    assert t.verdict.bucket == "evidence" and t.verdict.sure is False
+    assert t.verdict.bucket == "evidence" and t.verdict.kev_sure is False
     assert t.verdict.because == taxonomy.BECAUSE["근거 판정:any:none"]
     assert t.steps[-1].answers["any"]["answer"] == "없음"
     assert "LLM 없음" in t.verdict.second_pass
@@ -129,7 +129,7 @@ def test_evidence_partial_from_llm_goes_on_to_the_last_step():
     t = _run({"complains": True, "in_retrieved": True, "targeted": 0.6,
               "any": {"all": 0.5, "partial": 0.45, "none": 0.05}}, llm, complaint, evidence,
              complaint_evidence)
-    assert t.verdict.bucket == "generation" and t.verdict.sure is False
+    assert t.verdict.bucket == "generation" and t.verdict.kev_sure is False
     assert t.n_calls == 2 and t.n_kev_calls == 3
     assert t.verdict.where == ["이번 턴 검색 청크"]
 

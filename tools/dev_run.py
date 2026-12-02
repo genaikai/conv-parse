@@ -10,7 +10,7 @@
 검증하는 코드와 배포되는 코드가 갈라지면 여기서 통과한 것이 실행 환경에서 통과한다는
 보장이 사라진다 - 그래서 인자도 출력도 전부 같다.
 
-    python tools/dev_run.py --conv-data data/conv_eval.json
+    python tools/dev_run.py --cases data/cases.jsonl
     python tools/dev_run.py --golden
 """
 

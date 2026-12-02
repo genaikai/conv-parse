@@ -12,6 +12,7 @@
 *.feather
 *.sqlite*
 *.jsonl
+ex_data/
 data/
 outputs/
 output/

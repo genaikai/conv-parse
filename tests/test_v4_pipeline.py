@@ -1,19 +1,18 @@
 """v4 결정 트리 — 출구마다 하나씩, 파싱부터 결과까지 끝까지 돈다.
 
-fixtures/v4_cases.py 의 사례를 conv_eval 모양의 대화로 접어 파서 · 짝짓기 · 플래그 · 네 단계를
+fixtures/v4_cases.py 의 사례를 케이스 레코드(docs/input_spec.md)로 적어 검증 · 플래그 · 네 단계를
 전부 지나게 한다. kev 답은 사례에 적힌 대로 ScriptedBackend 가 낸다. 2차 판정의 LLM 답도 사례의
 `second` 대로 — 안 적은 문항은 모름이라 kev 모름 사례는 전처럼 검토로 간다.
 """
 
 from __future__ import annotations
 
-import json
 
 import pytest
 
 from ragdiag import questions, taxonomy
 from ragdiag.backends import Usage
-from ragdiag.conv import parse_conversations, to_case
+from ragdiag.cases import LABEL_KEYS, to_case, validate
 from ragdiag.decide import ScriptedBackend
 from ragdiag.features._shared import current_turn
 from ragdiag.fixtures import v4_cases
@@ -22,31 +21,33 @@ from ragdiag.pipeline import judge_cases
 from ragdiag.schema import Case
 
 FIXTURES = {c["id"]: c for c in v4_cases.CASES}
-ORG = {"db_dept_name": "공정기술팀", "db_job_name": "공정", "job_grade": "책임"}
-
-
-def _raw_turn(no, question, answer, **extra):
-    return {"turn": no, "event_time": f"2026-10-21 09:{no:02d}:00", "user_question": question,
-            "llm_response": answer, "retrieved_data": json.dumps([]), "trace_matched": "True", **extra}
+ORG = {"dept": "공정기술팀", "job_name": "공정", "job_grade": "책임"}
 
 
 def make_case(fx: dict) -> Case:
-    turns = [_raw_turn(i + 1, q, a) for i, (q, a) in enumerate(fx.get("prior", []))]
-    n = len(turns) + 1
-    answer_turn = _raw_turn(
-        n, fx["question"], fx["answer"],
-        retrieved_data=json.dumps(fx.get("retrieved", []), ensure_ascii=False),
-        tool_output=fx.get("tool") or None, memory=fx.get("memory", ""),
-        answered_by="rag", ask_on="web")
+    """사례 하나를 입력 규정(docs/input_spec.md)의 케이스 레코드로 적고 검증한 뒤 Case 로."""
+    n = len(fx.get("prior", [])) + 1
+    hist = None
     if fx.get("history_chat") is not None:
-        answer_turn["history_input"] = {
-            "history_chat": [{"role": r, "content": c} for r, c in fx["history_chat"]],
-            "retrieved_data": fx.get("history_retrieved", []), "tool_output": [],
-            "memory": fx.get("memory", "")}
-    turns += [answer_turn, _raw_turn(n + 1, fx["followup"], "", llm_emotion_result="불만")]
-    [conv] = parse_conversations({"users": [{**ORG, "conversations": [
-        {"chat_id": fx["id"], "turns": turns}]}]})
-    return to_case(conv, n + 1)
+        hist = {"messages": [{"role": r, "content": c} for r, c in fx["history_chat"]],
+                "retrieved": list(fx.get("history_retrieved", [])), "tools": [], "memory": ""}
+    rec = {
+        "format_version": 1, "chat_id": fx["id"], "user": ORG,
+        "answer_turn": {
+            "turn": n, "event_time": f"2026-10-21 09:{n:02d}:00",
+            "question": fx["question"], "answer": fx["answer"],
+            "answer_model": "", "answered_by": "rag", "ask_on": "web", "fallback": "",
+            "retrieved": list(fx.get("retrieved", [])),
+            "tools": [{"calls": [], "outputs": list(fx["tool"])}] if fx.get("tool") else [],
+            "memory": fx.get("memory", ""),
+            "labels": {k: None for k in LABEL_KEYS},
+        },
+        "history": hist,
+        "prior_turn_count": n - 1,
+        "followup": {"turn": n + 1, "event_time": f"2026-10-21 09:{n + 1:02d}:00", "question": fx["followup"]},
+    }
+    assert validate(rec) == [], validate(rec)
+    return to_case(rec)
 
 
 def _script(state, questions) -> dict:
@@ -86,7 +87,7 @@ def test_each_case_lands_where_the_design_says(fx):
     detail = f"{fx['id']}: {v.bucket} @ {v.stopped_at} — {v.because} where={v.where} steps={[s.step for s in r.steps]}"
     assert v.bucket == e["bucket"], detail
     assert v.stopped_at == e["stopped_at"], detail
-    assert v.sure == e["sure"], detail
+    assert v.kev_sure == e["kev_sure"], detail
     if e["because_key"]:
         assert v.because == taxonomy.BECAUSE[e["because_key"]], detail
     if "where" in e:

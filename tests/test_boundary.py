@@ -1,10 +1,9 @@
 """복사 경계를 실제 import 로 확인한다.
 
-실행 환경에는 로그 파서와 필터가 이미 있다. 이 저장소에서 가져갈 것은 판정과
-출력, 즉 **Case 를 받아 case_id 를 붙이는 부분**이다. 그 부분이 입력 계층을
-붙들고 있으면 "필요한 것만 복사"가 성립하지 않는다.
+판정과 출력(코어)은 Case 만 받는다. 입력 규정을 검증해 Case 를 만드는 cases.py 가 코어에
+붙어 있으면, Case 를 직접 만들어 넣는 쪽도 입력 계층을 함께 들고 가야 한다.
 
-문서로만 적어 두면 썩는다. 누가 output.py 에 conv 를 하나 import 하는 순간
+문서로만 적어 두면 썩는다. 누가 output.py 에 cases 를 하나 import 하는 순간
 경계는 조용히 무너지고, 그걸 알아채는 건 실행 환경에서 ImportError 가 났을
 때다. 그래서 여기서 정적 분석이 아니라 **실제로 import 해서 sys.modules 를**
 본다 - TYPE_CHECKING 블록이나 함수 안 import 는 런타임 의존이 아니고,
@@ -39,14 +38,10 @@ CORE = [
     "ragdiag.features",     # 기능 등록부 — 판정 순서와 집계 (폴더 통째)
 ]
 
-# 여기 남는 것. 실행 환경에는 그쪽 구현이 있다.
+# 코어가 끌어오면 안 되는 것 — 입력 계층과 대시보드용 모듈.
 LOCAL_ONLY = [
-    "ragdiag.conv",         # conv_eval → Case
-    "ragdiag.filters",      # 필터 적용
-    "ragdiag.assemble",     # eval.jsonl 경로 — select · records 접기 · check
-    "ragdiag.labels",       # query · emotion 라벨표
+    "ragdiag.cases",        # 케이스 JSONL → Case (입력 규정 검증)
     "ragdiag.org",          # 조직 분류 (대시보드용)
-    "ragdiag.survey",       # 로그 훑어보기
 ]
 
 
